@@ -2,14 +2,14 @@ use std::collections::HashMap;
 
 use ecolor::Color32;
 use emath::pos2;
+use geo_types::{LineString, Polygon};
 use log::warn;
-use lyon_path::geom::point;
 
 use crate::{
-    Drawable, Drawables, Mesh,
+    Drawables,
     expression::Context,
-    render::{Geometry, Line, fill::tessellate_polygon},
-    style::{IconFill, Layout, Paint},
+    render::{Geometry, Line, fill, line},
+    style::{IconGeometry, IconShape, Layout, Paint},
     symbol::{Placement, Symbol, Text},
 };
 
@@ -49,29 +49,35 @@ pub fn render(
     symbols
 }
 
-/// Icons of a style, by name, their colors as at `zoom`. An icon which cannot be tessellated is
-/// left out.
+/// Icons of a style, by name, painted as at `zoom`. An icon which cannot be tessellated is left
+/// out.
 pub(crate) fn tessellate_icons(
-    icons: &HashMap<String, Vec<IconFill>>,
+    icons: &HashMap<String, Vec<IconShape>>,
     zoom: u8,
 ) -> HashMap<String, Drawables> {
-    let context = Context::new("None".to_string(), Default::default(), zoom);
-
     icons
         .iter()
-        .filter_map(|(name, fills)| {
-            let mut mesh = Mesh::default();
-            for fill in fills {
-                let points: Vec<_> = fill.fill.iter().map(|[x, y]| point(*x, *y)).collect();
-                match tessellate_polygon(&points, &[], fill.fill_color.evaluate(&context)) {
-                    Ok(fill) => mesh.append(&fill),
-                    Err(err) => {
-                        warn!("Icon '{name}' could not be tessellated: {err}");
-                        return None;
+        .filter_map(|(name, shapes)| {
+            let mut drawables = Vec::new();
+            for shape in shapes {
+                let painted = match &shape.geometry {
+                    IconGeometry::Fill(corners) => {
+                        let polygon = Polygon::new(LineString::from(corners.clone()), Vec::new());
+                        let context = Context::new("Polygon".into(), Default::default(), zoom);
+                        fill::render(&polygon.into(), &context, &shape.paint, &mut drawables)
                     }
+                    IconGeometry::Line(points) => {
+                        let line = LineString::from(points.clone());
+                        let context = Context::new("LineString".into(), Default::default(), zoom);
+                        line::render(&line.into(), &context, &shape.paint, &mut drawables)
+                    }
+                };
+                if let Err(err) = painted {
+                    warn!("Icon '{name}' could not be tessellated: {err}");
+                    return None;
                 }
             }
-            Some((name.clone(), Drawables::new(vec![Drawable::Fill(mesh)])))
+            Some((name.clone(), Drawables::new(drawables)))
         })
         .collect()
 }

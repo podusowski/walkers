@@ -23,9 +23,9 @@ use crate::{expression::Context, styled_sources::Drawn};
 pub struct Style {
     pub layers: Vec<StyleLayer>,
 
-    /// Icons, by name, each drawn as its polygons filled one over another.
+    /// Icons, by name, each drawn as its shapes one over another.
     #[serde(default)]
-    pub icons: HashMap<String, Vec<IconFill>>,
+    pub icons: HashMap<String, Vec<IconShape>>,
 }
 
 /// Draws raster tiles as they are, and nothing else.
@@ -389,13 +389,51 @@ impl Filter {
     }
 }
 
-/// A polygon of an icon, filled with one color.
-#[derive(Deserialize, Debug, Clone)]
+/// A shape of an icon, painted as `fill` and `line` layers paint the map. Points are in points
+/// from where the icon stands, with y pointing down.
+#[derive(Deserialize, Debug)]
+pub struct IconShape {
+    #[serde(flatten)]
+    pub geometry: IconGeometry,
+
+    #[serde(flatten)]
+    pub paint: Paint,
+}
+
+/// Points of an icon's shape, and whether they are filled or drawn as a line.
+#[derive(Deserialize, Debug)]
 #[serde(rename_all = "kebab-case")]
-pub struct IconFill {
-    /// Corners of the polygon, in points from where the icon stands, with y pointing down.
-    pub fill: Vec<[f32; 2]>,
-    pub fill_color: Color,
+pub enum IconGeometry {
+    /// Corners of a polygon, filled as by a `fill` layer.
+    Fill(Vec<[f32; 2]>),
+
+    /// A line through the points, drawn as by a `line` layer.
+    Line(Vec<[f32; 2]>),
+}
+
+impl IconShape {
+    /// A polygon filled with one color.
+    pub fn fill(corners: Vec<[f32; 2]>, color: impl Into<Color>) -> Self {
+        Self {
+            geometry: IconGeometry::Fill(corners),
+            paint: Paint {
+                fill_color: Some(color.into()),
+                ..Default::default()
+            },
+        }
+    }
+
+    /// A line `width` points wide.
+    pub fn line(points: Vec<[f32; 2]>, color: impl Into<Color>, width: f32) -> Self {
+        Self {
+            geometry: IconGeometry::Line(points),
+            paint: Paint {
+                line_color: Some(color.into()),
+                line_width: Some(Float(Value::from(width))),
+                ..Default::default()
+            },
+        }
+    }
 }
 
 #[derive(Deserialize, Debug, Default)]

@@ -1,6 +1,6 @@
 use std::f32::consts::TAU;
 
-use walkers::{Color, Float, IconFill, Layout, Paint, Style, StyleLayer, StyledSources, json};
+use walkers::{Color, Float, IconShape, Layout, Paint, Style, StyleLayer, StyledSources, json};
 use walkers_extras::KmlSource;
 
 /// `style` drawn from the KML document `kml`.
@@ -73,14 +73,8 @@ pub fn outgym_umea_layer(ctx: &egui::Context) -> StyledSources {
         icons: [(
             "gym".to_string(),
             vec![
-                IconFill {
-                    fill: dot(6.0),
-                    fill_color: Color(json!("#000000")),
-                },
-                IconFill {
-                    fill: dot(5.0),
-                    fill_color: Color(json!("#00ff00")),
-                },
+                IconShape::fill(dot(5.0), "#00ff00"),
+                IconShape::line(dot(5.0), "#000000", 1.0),
             ],
         )]
         .into(),
@@ -89,10 +83,10 @@ pub fn outgym_umea_layer(ctx: &egui::Context) -> StyledSources {
     kml_layer(include_str!("../assets/utegym-umea.kml"), style, ctx)
 }
 
-/// Corners of a circle of that `radius`, around where the icon stands.
+/// Points around a circle of that `radius`, around where the icon stands, ending where they start.
 fn dot(radius: f32) -> Vec<[f32; 2]> {
     const CORNERS: u32 = 16;
-    (0..CORNERS)
+    (0..=CORNERS)
         .map(|i| {
             let angle = i as f32 * TAU / CORNERS as f32;
             [radius * angle.cos(), radius * angle.sin()]

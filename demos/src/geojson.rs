@@ -1,7 +1,7 @@
 use eframe::{App, CreationContext, Frame};
 use egui::Ui;
 use walkers::{
-    Color, HttpOptions, HttpSource, IconFill, Layout, Map, MapMemory, Palette, Style, StyleLayer,
+    HttpOptions, HttpSource, IconShape, Layout, Map, MapMemory, Palette, Style, StyleLayer,
     StyledSources, Waymark, json, lon_lat, sources::OpenFreeMap,
 };
 use walkers_extras::GeoJsonSource;
@@ -40,22 +40,19 @@ fn gym_style() -> Style {
         icons: [(
             "gym".to_string(),
             vec![
-                IconFill {
-                    fill: circle(8.0),
-                    fill_color: Color::from("#f4a261"),
-                },
-                IconFill {
-                    fill: vec![[-4.0, -1.0], [4.0, -1.0], [4.0, 1.0], [-4.0, 1.0]],
-                    fill_color: Color::from("#264653"),
-                },
-                IconFill {
-                    fill: vec![[-6.0, -4.0], [-3.5, -4.0], [-3.5, 4.0], [-6.0, 4.0]],
-                    fill_color: Color::from("#264653"),
-                },
-                IconFill {
-                    fill: vec![[3.5, -4.0], [6.0, -4.0], [6.0, 4.0], [3.5, 4.0]],
-                    fill_color: Color::from("#264653"),
-                },
+                IconShape::fill(circle(8.0), "#f4a261"),
+                IconShape::fill(
+                    vec![[-4.0, -1.0], [4.0, -1.0], [4.0, 1.0], [-4.0, 1.0]],
+                    "#264653",
+                ),
+                IconShape::fill(
+                    vec![[-6.0, -4.0], [-3.5, -4.0], [-3.5, 4.0], [-6.0, 4.0]],
+                    "#264653",
+                ),
+                IconShape::fill(
+                    vec![[3.5, -4.0], [6.0, -4.0], [6.0, 4.0], [3.5, 4.0]],
+                    "#264653",
+                ),
             ],
         )]
         .into(),

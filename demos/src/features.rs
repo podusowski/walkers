@@ -1,8 +1,8 @@
 use eframe::{App, CreationContext, Frame};
 use egui::Ui;
 use walkers::{
-    Color, Dasharray, Feature, FeatureLayer, Float, HttpOptions, HttpSource, IconFill, Layout, Map,
-    MapMemory, MemorySource, Paint, Palette, Position, StyleLayer, StyledSources, Waymark,
+    Color, Dasharray, Feature, FeatureLayer, Float, HttpOptions, HttpSource, IconShape, Layout,
+    Map, MapMemory, MemorySource, Paint, Palette, Position, StyleLayer, StyledSources, Waymark,
     geo_types::{LineString, Polygon},
     json, lon_lat,
     sources::OpenFreeMap,
@@ -182,12 +182,19 @@ impl FeaturesMap {
             .layers
             .splice(basemap_labels..basemap_labels, walk_layers());
         style.layers.extend(label_layers());
+        let diamond = vec![
+            [0.0, -7.0],
+            [7.0, 0.0],
+            [0.0, 7.0],
+            [-7.0, 0.0],
+            [0.0, -7.0],
+        ];
         style.icons.insert(
             "drone".into(),
-            vec![IconFill {
-                fill: vec![[0.0, -6.0], [6.0, 0.0], [0.0, 6.0], [-6.0, 0.0]],
-                fill_color: Color::from("#e76f51"),
-            }],
+            vec![
+                IconShape::fill(diamond.clone(), "#e76f51"),
+                IconShape::line(diamond, "#ffffff", 1.5),
+            ],
         );
 
         let tiles = HttpSource::new(OpenFreeMap, HttpOptions::default(), ctx.clone());
