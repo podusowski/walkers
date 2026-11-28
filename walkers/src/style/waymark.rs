@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use super::{
-    Color, Dasharray, Filter, Float, IconFill, Layout, Paint, Style, StyleLayer, Value,
+    Color, Dasharray, Filter, Float, IconShape, Layout, Paint, Style, StyleLayer, Value,
     exponential_zoom_interpolation, json, linear_zoom_interpolation,
 };
 
@@ -1335,10 +1335,10 @@ fn build(palette: &Palette, hillshade: Option<String>, contours: Option<String>)
     let icons = HashMap::from([
         (
             "peak".to_string(),
-            vec![IconFill {
-                fill: vec![[0.0, -5.0], [6.0, 5.0], [-6.0, 5.0]],
-                fill_color: palette.peak.clone(),
-            }],
+            vec![IconShape::fill(
+                vec![[0.0, -5.0], [6.0, 5.0], [-6.0, 5.0]],
+                palette.peak.clone(),
+            )],
         ),
         (
             "station".to_string(),
@@ -1370,14 +1370,11 @@ struct Pictogram {
 
 /// `pictogram` in `ink` on a rounded square of `color` reaching `half` from where the icon stands
 /// to each side, outlined in `ink`.
-fn badge(half: f32, pictogram: Pictogram, color: &Color, ink: &Color) -> Vec<IconFill> {
+fn badge(half: f32, pictogram: Pictogram, color: &Color, ink: &Color) -> Vec<IconShape> {
     let outline = HALO_WIDTH as f32;
     let radius = half * 0.35;
     let scale = (half - 1.5) / 5.0;
-    let fill = |fill: Vec<[f32; 2]>, color: &Color| IconFill {
-        fill,
-        fill_color: color.clone(),
-    };
+    let fill = |corners: Vec<[f32; 2]>, color: &Color| IconShape::fill(corners, color.clone());
     let scaled = |polygon: Vec<[f32; 2]>| {
         polygon
             .into_iter()

@@ -17,8 +17,9 @@ playground and can change or break at any time without an entry here.
   as `Palette::light()` or `Palette::dark()`, optionally with relief and contour lines from a
   source of elevation.
 * `Waymark` draws unpaved roads dashed.
-* New `Style::icons`, polygons filled in one color each, which a symbol layer puts on points by
-  its `icon-image`. A `Style` written as a struct literal now needs `icons`, or
+* New `Style::icons`, which a symbol layer puts on points by its `icon-image`. An icon is a list
+  of `IconShape`s, polygons and lines painted as `fill` and `line` layers paint them, with the
+  same paint properties. A `Style` written as a struct literal now needs `icons`, or
   `..Default::default()`.
 * `Waymark` draws peaks, stations, tram and bus stops, and motorway exits with icons, so they no
   longer depend on which fonts the app has.

@@ -80,8 +80,8 @@ pub use style::Style;
 pub use style::waymark::{Palette, Waymark};
 #[cfg(feature = "vector")]
 pub use style::{
-    Color, Dasharray, Filter, Float, IconFill, Layout, Paint, SourceLayer, StyleLayer, Value,
-    exponential_zoom_interpolation, json, linear_zoom_interpolation,
+    Color, Dasharray, Filter, Float, IconGeometry, IconShape, Layout, Paint, SourceLayer,
+    StyleLayer, Value, exponential_zoom_interpolation, json, linear_zoom_interpolation,
 };
 pub use styled_sources::StyledSources;
 #[cfg(feature = "vector")]

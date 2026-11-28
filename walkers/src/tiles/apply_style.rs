@@ -602,10 +602,19 @@ mod tests {
     /// A point of the `mountain_peak` layer, put through a symbol layer of `layout`, in a style
     /// with a `peak` icon.
     fn symbols_drawn(layout: serde_json::Value) -> Vec<Symbol> {
-        let style: Style = serde_json::from_value(serde_json::json!({
-            "icons": {
+        symbols_drawn_with(
+            serde_json::json!({
                 "peak": [{ "fill": [[0, -5], [5, 5], [-5, 5]], "fill-color": "#ff0000" }]
-            },
+            }),
+            layout,
+        )
+    }
+
+    /// A point of the `mountain_peak` layer, put through a symbol layer of `layout`, in a style
+    /// with those `icons`.
+    fn symbols_drawn_with(icons: serde_json::Value, layout: serde_json::Value) -> Vec<Symbol> {
+        let style: Style = serde_json::from_value(serde_json::json!({
+            "icons": icons,
             "layers": [{
                 "type": "symbol",
                 "source-layer": "mountain_peak",
@@ -625,6 +634,51 @@ mod tests {
         match apply(features, &style, 0..1, TILE, 12, 256) {
             Ok(Styled::Vector { symbols, .. }) => symbols,
             _ => panic!("expected drawables"),
+        }
+    }
+
+    /// An icon is painted as fill and line layers paint the map.
+    #[test]
+    fn icons_are_filled_and_outlined_as_layers_paint() {
+        let frame = [[-6, -4], [6, -4], [6, 4], [-6, 4], [-6, -4]];
+        let symbols = symbols_drawn_with(
+            serde_json::json!({
+                "unit": [
+                    { "fill": frame, "fill-color": "#80e0ff" },
+                    { "line": frame, "line-color": "#000000", "line-width": 2 },
+                    { "line": [[-6, -4], [6, 4]], "line-color": "#000000", "line-dasharray": [2, 1] }
+                ]
+            }),
+            serde_json::json!({ "icon-image": "unit" }),
+        );
+
+        let [
+            Symbol {
+                icon: Some(icon), ..
+            },
+        ] = symbols.as_slice()
+        else {
+            panic!("expected a single icon, got {symbols:?}");
+        };
+        match icon.drawables.as_slice() {
+            [Drawable::Fill(mesh), Drawable::Lines(lines)] => {
+                assert!(
+                    mesh.vertices
+                        .iter()
+                        .all(|vertex| vertex.color == ecolor::Color32::from_rgb(0x80, 0xe0, 0xff))
+                );
+                let painted: Vec<_> = lines
+                    .iter()
+                    .map(|line| (line.points.len(), line.width, line.dasharray.clone()))
+                    .collect();
+                assert_eq!(painted, [(5, 2.0, vec![]), (2, 1.0, vec![2.0, 1.0])]);
+                assert!(
+                    lines
+                        .iter()
+                        .all(|line| line.color == ecolor::Color32::BLACK)
+                );
+            }
+            other => panic!("expected a fill and lines, got {other:?}"),
         }
     }
 
