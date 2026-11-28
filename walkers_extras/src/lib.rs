@@ -7,8 +7,8 @@ mod labeled_symbol;
 mod places;
 
 pub use basemaps::{Basemaps, pmtiles_files};
-pub use geojson::GeoJsonLayer;
-pub use kml::KmlLayer;
+pub use geojson::GeoJsonSource;
+pub use kml::KmlSource;
 pub use labeled_symbol::{
     LabeledSymbol, LabeledSymbolGroup, LabeledSymbolGroupStyle, LabeledSymbolStyle, Symbol,
 };

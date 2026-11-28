@@ -8,10 +8,11 @@ use std::io;
 
 use basemaps::basemaps;
 use egui::{Button, Color32, DragPanButtons, OpenUrl, PointerButton, Rect, Vec2};
+use walkers::StyledSources;
 use walkers::{
     Color, Filter, Float, Layout, Map, MapMemory, Paint, Position, Style, StyleLayer, json,
 };
-use walkers_extras::{Basemaps, GeoJsonLayer, KmlLayer};
+use walkers_extras::{Basemaps, GeoJsonSource};
 
 pub struct MyApp {
     basemaps: Basemaps,
@@ -20,8 +21,8 @@ pub struct MyApp {
     map_memory: MapMemory,
     clicked_at: Option<Position>,
     zoom_with_ctrl: bool,
-    geojson_layers: Vec<GeoJsonLayer>,
-    kml_layers: Vec<KmlLayer>,
+    geojson_layers: Vec<StyledSources>,
+    kml_layers: Vec<StyledSources>,
 }
 
 impl MyApp {
@@ -36,11 +37,11 @@ impl MyApp {
             map_memory: MapMemory::default(),
             clicked_at: None,
             zoom_with_ctrl: false,
-            geojson_layers: geojson_layers().unwrap_or_default(),
+            geojson_layers: geojson_layers(&egui_ctx).unwrap_or_default(),
             kml_layers: vec![
-                kml::kampinos_national_park(),
-                kml::high_speed_rail_poland(),
-                kml::outgym_umea_layer(),
+                kml::kampinos_national_park(&egui_ctx),
+                kml::high_speed_rail_poland(&egui_ctx),
+                kml::outgym_umea_layer(&egui_ctx),
             ],
         }
     }
@@ -66,11 +67,11 @@ impl eframe::App for MyApp {
         map = self.basemaps.add_to(map);
 
         // Layers, such as the tiles above, are drawn in the order they were added.
-        for layer in &self.kml_layers {
+        for layer in &mut self.kml_layers {
             map = map.with_layer(layer, 1.0);
         }
 
-        for layer in &self.geojson_layers {
+        for layer in &mut self.geojson_layers {
             map = map.with_layer(layer, 1.0);
         }
 
@@ -126,8 +127,8 @@ impl eframe::App for MyApp {
     }
 }
 
-/// Find `.geojson` files in the current directory and build GeoJsonLayer out of them.
-fn geojson_layers() -> Result<Vec<GeoJsonLayer>, io::Error> {
+/// Find `.geojson` files in the current directory, and draw each with the hiking style.
+fn geojson_layers(ctx: &egui::Context) -> Result<Vec<StyledSources>, io::Error> {
     use std::fs;
 
     let mut layers = Vec::new();
@@ -138,7 +139,10 @@ fn geojson_layers() -> Result<Vec<GeoJsonLayer>, io::Error> {
         if path.extension().and_then(|s| s.to_str()) == Some("geojson") {
             let content = fs::read_to_string(path)?;
             let geojson = content.parse().unwrap();
-            layers.push(GeoJsonLayer::new(geojson, hiking_style()));
+            layers.push(
+                StyledSources::new(hiking_style(), ctx.clone())
+                    .with_source("geojson", GeoJsonSource::new(geojson)),
+            );
         }
     }
 
