@@ -1210,6 +1210,7 @@ dependencies = [
  "env_logger",
  "log",
  "walkers",
+ "walkers_extras",
  "wasm-bindgen-futures",
  "web-sys",
 ]
