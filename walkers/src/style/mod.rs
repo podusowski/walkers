@@ -439,7 +439,7 @@ impl IconShape {
 #[derive(Deserialize, Debug, Default)]
 #[serde(rename_all = "kebab-case")]
 pub struct Layout {
-    /// Name of the style's icon to draw on points.
+    /// Name of the style's icon to draw on points, and along lines, turned to point along them.
     pub icon_image: Option<Value>,
     pub text_field: Option<Value>,
     pub text_size: Option<Float>,
@@ -448,6 +448,8 @@ pub struct Layout {
     pub text_offset: Option<Value>,
     /// Lower is placed first, among the symbols of the layer.
     pub symbol_sort_key: Option<Float>,
+    /// Distance between icons along a line, in pixels.
+    pub symbol_spacing: Option<Float>,
 }
 
 impl Layout {

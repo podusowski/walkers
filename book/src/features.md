@@ -23,6 +23,9 @@ its layers as its `source-layer`. Here, a fill and a dashed line draw the island
 draws the route. Symbol layers label the places and the drone. The drone also gets an icon from
 the style.
 
+A symbol layer can also put an icon along a line, every `symbol-spacing` pixels, turned the way
+the line goes. Here, small arrows along the route show which way the walk goes.
+
 ```rust,noplayground
 {{#include ../../demos/src/features.rs:style}}
 ```

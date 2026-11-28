@@ -102,7 +102,8 @@ fn drone_at(time: f64) -> Vec<FeatureLayer> {
 // ANCHOR_END: features
 
 // ANCHOR: style
-/// Layers drawing the walk, from a source called `walk`, under the basemap's labels.
+/// Layers drawing the walk, from a source called `walk`, under the basemap's labels, with arrows
+/// along the route the way it goes.
 fn walk_layers() -> Vec<StyleLayer> {
     vec![
         StyleLayer::Fill {
@@ -135,6 +136,18 @@ fn walk_layers() -> Vec<StyleLayer> {
                 line_width: Some(Float(json!(4.0))),
                 ..Default::default()
             },
+        },
+        StyleLayer::Symbol {
+            source: Some("walk".into()),
+            source_layer: "routes".into(),
+            minzoom: None,
+            filter: None,
+            layout: Layout {
+                icon_image: Some(json!("onwards")),
+                symbol_spacing: Some(Float(json!(60.0))),
+                ..Default::default()
+            },
+            paint: None,
         },
     ]
 }
@@ -189,6 +202,14 @@ impl FeaturesMap {
             [-7.0, 0.0],
             [0.0, -7.0],
         ];
+        style.icons.insert(
+            "onwards".into(),
+            vec![IconShape::line(
+                vec![[-2.5, -4.0], [2.5, 0.0], [-2.5, 4.0]],
+                "#1d3557",
+                2.0,
+            )],
+        );
         style.icons.insert(
             "drone".into(),
             vec![

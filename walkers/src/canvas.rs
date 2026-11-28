@@ -90,6 +90,19 @@ impl Drawables {
         self
     }
 
+    /// Turned by `angle`, in radians, around the origin of their own coordinates.
+    pub(crate) fn rotated(&self, angle: f32) -> Self {
+        Self {
+            drawables: Arc::new(
+                self.drawables
+                    .iter()
+                    .map(|drawable| drawable.rotated(angle))
+                    .collect(),
+            ),
+            ..self.clone()
+        }
+    }
+
     /// The area they cover, in their own coordinates.
     pub(crate) fn bounds(&self) -> Rect {
         self.drawables

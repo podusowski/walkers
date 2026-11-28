@@ -67,6 +67,35 @@ pub enum Drawable {
 }
 
 impl Drawable {
+    /// Turned by `angle`, in radians, around the origin.
+    pub(crate) fn rotated(&self, angle: f32) -> Self {
+        let (sin, cos) = angle.sin_cos();
+        let turn = |p: Pos2| pos2(p.x * cos - p.y * sin, p.x * sin + p.y * cos);
+
+        match self {
+            Drawable::Fill(mesh) => Drawable::Fill(Mesh {
+                vertices: mesh
+                    .vertices
+                    .iter()
+                    .map(|vertex| Vertex {
+                        position: turn(vertex.position),
+                        ..*vertex
+                    })
+                    .collect(),
+                indices: mesh.indices.clone(),
+            }),
+            Drawable::Lines(lines) => Drawable::Lines(
+                lines
+                    .iter()
+                    .map(|line| Line {
+                        points: line.points.iter().map(|point| turn(*point)).collect(),
+                        ..line.clone()
+                    })
+                    .collect(),
+            ),
+        }
+    }
+
     /// The area it covers, with lines taken as having no width.
     pub(crate) fn bounds(&self) -> Rect {
         let mut bounds = Rect::NOTHING;
