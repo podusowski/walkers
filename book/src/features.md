@@ -1,7 +1,8 @@
 # Your own data
 
-This map shows a walk through Wrocław's old town, with a drone circling over it. Both come from
-the app's own data, and the map's style draws them like the rest of the map.
+This map shows a walk from Wrocław's market square, over the island of Wyspa Piasek, to the
+cathedral. A drone circles over it. They come from the app's own data, and the map's style draws
+them like the rest of the map. The streets and the island's shore are from OpenStreetMap.
 
 <iframe class="demo" src="demos/index.html#features" loading="lazy"></iframe>
 
@@ -18,8 +19,9 @@ shape in longitude and latitude, with properties the style can read.
 ## Drawing it
 
 Style layers draw your data the same way they draw tiles. Each layer names the source, and one of
-its layers as its `source-layer`. Here, a fill draws the island, and a line draws the route.
-Symbol layers label the places and the drone. The drone also gets an icon from the style.
+its layers as its `source-layer`. Here, a fill and a dashed line draw the island, and another line
+draws the route. Symbol layers label the places and the drone. The drone also gets an icon from
+the style.
 
 ```rust,noplayground
 {{#include ../../demos/src/features.rs:style}}

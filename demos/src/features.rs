@@ -1,8 +1,8 @@
 use eframe::{App, CreationContext, Frame};
 use egui::Ui;
 use walkers::{
-    Color, Feature, FeatureLayer, Float, HttpOptions, HttpSource, IconFill, Layout, Map, MapMemory,
-    MemorySource, Paint, Palette, Position, StyleLayer, StyledSources, Waymark,
+    Color, Dasharray, Feature, FeatureLayer, Float, HttpOptions, HttpSource, IconFill, Layout, Map,
+    MapMemory, MemorySource, Paint, Palette, Position, StyleLayer, StyledSources, Waymark,
     geo_types::{LineString, Polygon},
     json, lon_lat,
     sources::OpenFreeMap,
@@ -20,18 +20,39 @@ pub struct FeaturesMap {
 }
 
 // ANCHOR: features
-/// A walk through Wrocław's old town, and the island it ends on.
+/// A walk from Wrocław's market square, over the island of Wyspa Piasek, to the cathedral. The
+/// streets and the island's shore are from OpenStreetMap.
 fn walk() -> Vec<FeatureLayer> {
     vec![
         FeatureLayer::new(
             "areas",
             vec![Feature::new(Polygon::new(
                 LineString::from(vec![
-                    (17.0420, 51.1150),
-                    (17.0500, 51.1160),
-                    (17.0520, 51.1130),
-                    (17.0440, 51.1120),
-                    (17.0420, 51.1150),
+                    (17.04009, 51.11552),
+                    (17.03960, 51.11546),
+                    (17.03907, 51.11534),
+                    (17.03826, 51.11532),
+                    (17.03820, 51.11519),
+                    (17.03865, 51.11472),
+                    (17.03860, 51.11471),
+                    (17.03900, 51.11428),
+                    (17.03936, 51.11393),
+                    (17.03958, 51.11376),
+                    (17.04018, 51.11358),
+                    (17.04073, 51.11349),
+                    (17.04116, 51.11353),
+                    (17.04174, 51.11380),
+                    (17.04205, 51.11398),
+                    (17.04220, 51.11417),
+                    (17.04214, 51.11442),
+                    (17.04172, 51.11498),
+                    (17.04130, 51.11539),
+                    (17.04119, 51.11545),
+                    (17.04095, 51.11554),
+                    (17.04082, 51.11552),
+                    (17.04081, 51.11555),
+                    (17.04062, 51.11557),
+                    (17.04009, 51.11552),
                 ]),
                 vec![],
             ))],
@@ -39,17 +60,31 @@ fn walk() -> Vec<FeatureLayer> {
         FeatureLayer::new(
             "routes",
             vec![Feature::new(LineString::from(vec![
-                (17.0320, 51.1100),
-                (17.0345, 51.1130),
-                (17.0430, 51.1135),
-                (17.0466, 51.1142),
+                (17.03351, 51.11050),
+                (17.03477, 51.11344),
+                (17.03505, 51.11377),
+                (17.03529, 51.11379),
+                (17.03558, 51.11390),
+                (17.03560, 51.11439),
+                (17.03574, 51.11459),
+                (17.03634, 51.11448),
+                (17.03929, 51.11320),
+                (17.03960, 51.11328),
+                (17.04082, 51.11492),
+                (17.04107, 51.11491),
+                (17.04158, 51.11475),
+                (17.04340, 51.11459),
+                (17.04436, 51.11435),
+                (17.04546, 51.11419),
+                (17.04590, 51.11425),
+                (17.04624, 51.11439),
             ]))],
         ),
         FeatureLayer::new(
             "places",
             vec![
-                Feature::new(lon_lat(17.0320, 51.1100)).with_property("name", "Start"),
-                Feature::new(lon_lat(17.0466, 51.1142)).with_property("name", "Finish"),
+                Feature::new(lon_lat(17.03351, 51.11050)).with_property("name", "Start"),
+                Feature::new(lon_lat(17.04624, 51.11439)).with_property("name", "Finish"),
             ],
         ),
     ]
@@ -77,6 +112,17 @@ fn walk_layers() -> Vec<StyleLayer> {
             paint: Paint {
                 fill_color: Some(Color::from("#2a9d8f")),
                 fill_opacity: Some(Float(json!(0.4))),
+                ..Default::default()
+            },
+        },
+        StyleLayer::Line {
+            source: Some("walk".into()),
+            source_layer: "areas".into(),
+            filter: None,
+            paint: Paint {
+                line_color: Some(Color::from("#2a9d8f")),
+                line_width: Some(Float(json!(2.0))),
+                line_dasharray: Some(Dasharray(json!([3, 2]))),
                 ..Default::default()
             },
         },
@@ -176,7 +222,7 @@ impl App for FeaturesMap {
         ui.ctx().request_repaint_after_secs(1.0);
 
         let attributions = self.map.attributions();
-        let old_town: Position = lon_lat(17.04, 51.1125);
+        let old_town: Position = lon_lat(17.0395, 51.1128);
 
         Map::new(None, &mut self.map_memory, old_town)
             .with_layer(&mut self.map, 1.0)
