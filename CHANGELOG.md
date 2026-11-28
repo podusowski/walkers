@@ -43,6 +43,8 @@ playground and can change or break at any time without an entry here.
   and their labels are placed together with theirs.
 * New `MemorySource`, an app's own `Feature`s in longitude and latitude, grouped in
   `FeatureLayer`s, and drawn anew whenever they are replaced. Clones share them.
+* `Waymark` draws a halo around peaks, as around their names, so that they stand out from relief
+  and contour lines.
 
 ## 0.66.0
 

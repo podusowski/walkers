@@ -1335,10 +1335,18 @@ fn build(palette: &Palette, hillshade: Option<String>, contours: Option<String>)
     let icons = HashMap::from([
         (
             "peak".to_string(),
-            vec![IconShape::fill(
-                vec![[0.0, -5.0], [6.0, 5.0], [-6.0, 5.0]],
-                palette.peak.clone(),
-            )],
+            vec![
+                // Twice as wide as the halo, as the triangle covers half of it.
+                IconShape::line(
+                    vec![[0.0, -5.0], [6.0, 5.0], [-6.0, 5.0], [0.0, -5.0]],
+                    palette.casing.clone(),
+                    2.0 * HALO_WIDTH as f32,
+                ),
+                IconShape::fill(
+                    vec![[0.0, -5.0], [6.0, 5.0], [-6.0, 5.0]],
+                    palette.peak.clone(),
+                ),
+            ],
         ),
         (
             "station".to_string(),
@@ -1361,10 +1369,11 @@ fn build(palette: &Palette, hillshade: Option<String>, contours: Option<String>)
     Style { layers, icons }
 }
 
-/// Shapes drawn in a badge's ink, and holes then cut out of them in the badge's color, all within
-/// 5 points of the middle.
+/// Shapes drawn in a badge's ink, lines drawn in it with their width, and holes then cut out of
+/// them in the badge's color, all within 5 points of the middle.
 struct Pictogram {
     ink: Vec<Vec<[f32; 2]>>,
+    strokes: Vec<(Vec<[f32; 2]>, f32)>,
     holes: Vec<Vec<[f32; 2]>>,
 }
 
@@ -1402,6 +1411,12 @@ fn badge(half: f32, pictogram: Pictogram, color: &Color, ink: &Color) -> Vec<Ico
     )
     .chain(
         pictogram
+            .strokes
+            .into_iter()
+            .map(|(line, width)| IconShape::line(scaled(line), ink.clone(), width * scale)),
+    )
+    .chain(
+        pictogram
             .holes
             .into_iter()
             .map(|hole| fill(scaled(hole), color)),
@@ -1417,6 +1432,7 @@ fn train() -> Pictogram {
             vec![[-2.0, 2.5], [-0.8, 2.5], [-2.2, 5.0], [-3.4, 5.0]],
             vec![[2.0, 2.5], [0.8, 2.5], [2.2, 5.0], [3.4, 5.0]],
         ],
+        strokes: vec![],
         holes: vec![
             rect([-2.4, -3.8], [2.4, -1.0]),
             rect([-2.4, 0.3], [-1.2, 1.3]),
@@ -1435,6 +1451,7 @@ fn tram() -> Pictogram {
             rect([-2.6, 3.0], [-1.2, 4.6]),
             rect([1.2, 3.0], [2.6, 4.6]),
         ],
+        strokes: vec![],
         holes: vec![
             rect([-2.0, -2.2], [2.0, 0.2]),
             rect([-2.0, 1.2], [-1.0, 2.0]),
@@ -1451,6 +1468,7 @@ fn bus() -> Pictogram {
             rect([-3.2, 3.0], [-1.6, 4.6]),
             rect([1.6, 3.0], [3.2, 4.6]),
         ],
+        strokes: vec![],
         holes: vec![
             rect([-2.6, -3.6], [2.6, -0.4]),
             rect([-2.6, 1.0], [-1.4, 2.0]),
@@ -1461,19 +1479,10 @@ fn bus() -> Pictogram {
 
 /// Arrow pointing up and right.
 fn arrow() -> Pictogram {
-    // Half the width of the shaft, along each axis.
-    let side = 0.8;
-    let (tail, end) = ([-4.0, 4.0], [1.5, -1.5]);
     Pictogram {
-        ink: vec![
-            vec![[4.5, -4.5], [4.5, 1.5], [-1.5, -4.5]],
-            vec![
-                [tail[0] - side, tail[1] - side],
-                [tail[0] + side, tail[1] + side],
-                [end[0] + side, end[1] + side],
-                [end[0] - side, end[1] - side],
-            ],
-        ],
+        ink: vec![vec![[4.5, -4.5], [4.5, 1.5], [-1.5, -4.5]]],
+        // Ends square, flush with the head's long side.
+        strokes: vec![(vec![[-4.0, 4.0], [1.5, -1.5]], 2.3)],
         holes: vec![],
     }
 }
@@ -2014,6 +2023,33 @@ mod tests {
     }
 
     /// Glyphs drawn as text look different in each font, and some fonts have none of them.
+    /// Relief and contour lines run under peaks, which stand out from them by a halo, as their
+    /// names do.
+    #[test]
+    fn a_peak_has_a_halo_like_its_name() {
+        use crate::style::IconGeometry;
+
+        let style = Waymark::new(Palette::light()).build();
+
+        match style.icons["peak"].as_slice() {
+            [
+                IconShape {
+                    geometry: IconGeometry::Line(halo),
+                    paint,
+                },
+                IconShape {
+                    geometry: IconGeometry::Fill(_),
+                    ..
+                },
+            ] => {
+                assert_eq!(halo.first(), halo.last(), "the halo goes all the way round");
+                let color = paint.line_color.as_ref().map(|color| &color.0);
+                assert_eq!(color, Some(&Palette::light().casing.0));
+            }
+            other => panic!("expected a halo under the triangle, got {other:?}"),
+        }
+    }
+
     #[test]
     fn symbols_are_icons_of_the_style_named_by_one_layer() {
         let style = Waymark::new(Palette::light()).build();
