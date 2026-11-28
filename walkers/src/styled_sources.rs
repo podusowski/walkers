@@ -39,6 +39,16 @@ enum Kind {
     Untiled(Untiled),
 }
 
+impl Kind {
+    fn attribution(&self) -> Option<Attribution> {
+        match self {
+            Kind::Tiled(source) => Some(source.attribution()),
+            #[cfg(feature = "vector")]
+            Kind::Untiled(source) => source.attribution(),
+        }
+    }
+}
+
 /// Consecutive layers of the style drawing from the same source, as the index of the source and
 /// the layers. They are styled and drawn together.
 type ConsecutiveLayers = (usize, Range<usize>);
@@ -92,11 +102,7 @@ impl StyledSources {
     pub fn attributions(&self) -> Vec<Attribution> {
         self.sources
             .iter()
-            .filter_map(|(_, source)| match source {
-                Kind::Tiled(source) => Some(source.attribution()),
-                #[cfg(feature = "vector")]
-                Kind::Untiled(source) => source.attribution(),
-            })
+            .filter_map(|(_, source)| source.attribution())
             .collect()
     }
 
