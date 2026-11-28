@@ -45,6 +45,9 @@ playground and can change or break at any time without an entry here.
   `FeatureLayer`s, and drawn anew whenever they are replaced. Clones share them.
 * `Waymark` draws a halo around peaks, as around their names, so that they stand out from relief
   and contour lines.
+* `symbol` layers put their icon along lines too, every `symbol-spacing` pixels, 250 unless the
+  layer says, each turned the way the line goes there. A `Layout` written as a struct literal
+  now needs `symbol_spacing`, or `..Default::default()`.
 
 ## 0.66.0
 
