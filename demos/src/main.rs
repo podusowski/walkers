@@ -1,6 +1,7 @@
 //! Runs the demo named by the first argument natively, or by the URL's hash in the browser.
 
 mod features;
+mod geojson;
 mod raster;
 mod waymark;
 
@@ -13,6 +14,7 @@ const DEMOS: &[(&str, New)] = &[
     ("raster", |cc| Box::new(raster::RasterMap::new(cc))),
     ("waymark", |cc| Box::new(waymark::WaymarkMap::new(cc))),
     ("features", |cc| Box::new(features::FeaturesMap::new(cc))),
+    ("geojson", |cc| Box::new(geojson::GeoJsonMap::new(cc))),
 ];
 
 /// The demo called `name`, or `None` if there is no such demo.

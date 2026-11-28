@@ -1,156 +1,137 @@
-use std::{collections::HashMap, f32::consts::TAU, str::FromStr};
+use std::{str::FromStr, sync::Arc};
 
-use egui::{Color32, Pos2, Vec2};
-use geo::MapCoords;
-use geo::geometry::Coord;
+use kml::{Kml, types::Geometry as KmlGeometry};
 use log::warn;
-use walkers::geo_types::{Geometry, Point};
-use walkers::{
-    Canvas, Context, Drawable, Drawables, Layer, Line, Mesh, Paint, Position, Projector, Style,
-    StyleLayer, Vertex, render_fill, render_line,
-};
+use walkers::{Feature, FeatureLayer, Source, SourceData, Value, geo_types::Geometry};
 
-/// Parsed KML features, drawn on top of a [`Map`](walkers::Map).
-pub struct KmlLayer {
-    geometries: Vec<Geometry<f64>>,
-    style: Style,
+/// Placemarks and geometries of a KML document, in a single layer, which style layers draw from
+/// when they leave their `source-layer` empty. A placemark's `name` and `description` are its
+/// properties.
+pub struct KmlSource {
+    data: Arc<SourceData>,
 }
 
-impl Layer for &KmlLayer {
-    fn draw(&mut self, canvas: &mut Canvas, projector: &Projector) {
-        self.render(canvas, projector);
-    }
-}
+impl FromStr for KmlSource {
+    type Err = kml::Error;
 
-impl KmlLayer {
-    pub fn from_string(s: &str, style: Style) -> Self {
-        let kml = kml::Kml::<f64>::from_str(s).unwrap();
-        Self {
-            geometries: Vec::try_from(kml).unwrap_or_default(),
-            style,
-        }
-    }
+    fn from_str(kml: &str) -> Result<Self, Self::Err> {
+        let mut features = Vec::new();
+        collect(kml.parse()?, &mut features);
 
-    pub fn render(&self, canvas: &mut Canvas, projector: &Projector) {
-        let zoom = projector.zoom().round() as u8;
-        let mut drawables = Vec::new();
-
-        for layer in &self.style.layers {
-            match layer {
-                StyleLayer::Fill { paint, .. } => {
-                    self.draw_fills(&mut drawables, projector, paint, zoom);
-                }
-                StyleLayer::Line { paint, .. } => {
-                    self.draw_lines(&mut drawables, projector, paint, zoom);
-                }
-                StyleLayer::Circle { .. } => {
-                    self.draw_circles(&mut drawables, projector);
-                }
-                other => {
-                    warn!("Unsupported style layer: {other:?}");
-                }
-            }
-        }
-
-        canvas.add_drawables(Drawables::new(drawables));
-    }
-
-    fn draw_lines(
-        &self,
-        drawables: &mut Vec<Drawable>,
-        projector: &Projector,
-        paint: &Paint,
-        zoom: u8,
-    ) {
-        let context = Context::new("LineString".to_string(), HashMap::new(), zoom);
-
-        for geometry in &self.geometries {
-            let projected = project(geometry, projector);
-            let _ = render_line(&projected, &context, paint, drawables);
-        }
-    }
-
-    fn draw_fills(
-        &self,
-        drawables: &mut Vec<Drawable>,
-        projector: &Projector,
-        paint: &Paint,
-        zoom: u8,
-    ) {
-        let context = Context::new("Polygon".to_string(), HashMap::new(), zoom);
-
-        for geometry in &self.geometries {
-            let projected = project(geometry, projector);
-            if let Err(err) = render_fill(&projected, &context, paint, drawables) {
-                warn!("{err}");
-            }
-        }
-    }
-
-    fn draw_circles(&self, drawables: &mut Vec<Drawable>, projector: &Projector) {
-        for point in self.geometries.iter().flat_map(points) {
-            let center = projector.project(*point).to_pos2();
-            drawables.extend(circle(
-                center,
-                5.0,
-                Color32::from_rgb(0, 255, 0),
-                Color32::BLACK,
-            ));
-        }
-    }
-}
-
-/// Filled circle with a 1px outline.
-fn circle(center: Pos2, radius: f32, fill: Color32, outline: Color32) -> [Drawable; 2] {
-    const SEGMENTS: u32 = 16;
-
-    let rim: Vec<Pos2> = (0..SEGMENTS)
-        .map(|i| center + radius * Vec2::angled(i as f32 * TAU / SEGMENTS as f32))
-        .collect();
-
-    let vertices = std::iter::once(center)
-        .chain(rim.iter().copied())
-        .map(|position| Vertex {
-            position,
-            color: fill,
+        Ok(Self {
+            data: Arc::new(SourceData::Features(vec![FeatureLayer::new("", features)])),
         })
-        .collect();
-
-    // A fan around the center, which is the first vertex.
-    let indices = (0..SEGMENTS)
-        .flat_map(|i| [0, 1 + i, 1 + (i + 1) % SEGMENTS])
-        .collect();
-
-    let mut points = rim.clone();
-    points.push(rim[0]);
-
-    [
-        Drawable::Fill(Mesh { vertices, indices }),
-        Drawable::Lines(vec![Line {
-            points,
-            width: 1.0,
-            color: outline,
-            dasharray: Vec::new(),
-        }]),
-    ]
-}
-
-fn points(geometry: &Geometry<f64>) -> Vec<&Point<f64>> {
-    match geometry {
-        Geometry::Point(point) => vec![point],
-        Geometry::MultiPoint(multi_point) => multi_point.iter().collect(),
-        Geometry::GeometryCollection(collection) => collection.iter().flat_map(points).collect(),
-        _ => Vec::new(),
     }
 }
 
-/// From longitude and latitude onto the screen.
-fn project(geometry: &Geometry<f64>, projector: &Projector) -> Geometry<f32> {
-    geometry.map_coords(|coord| {
-        let projected = projector.project(Position::new(coord.x, coord.y));
-        Coord {
-            x: projected.x,
-            y: projected.y,
+impl Source for KmlSource {
+    fn data(&self) -> Arc<SourceData> {
+        self.data.clone()
+    }
+}
+
+/// Features of `kml` and of the elements within it, in the order they come.
+fn collect(kml: Kml, features: &mut Vec<Feature>) {
+    let elements = match kml {
+        Kml::KmlDocument(document) => document.elements,
+        Kml::Document { elements, .. } => elements,
+        Kml::Folder(folder) => folder.elements,
+        Kml::Placemark(placemark) => {
+            if let Some(mut feature) = placemark.geometry.and_then(feature) {
+                for (name, value) in [
+                    ("name", placemark.name),
+                    ("description", placemark.description),
+                ] {
+                    if let Some(value) = value {
+                        feature.properties.insert(name.into(), Value::from(value));
+                    }
+                }
+                features.push(feature);
+            }
+            return;
         }
-    })
+        Kml::Point(point) => return features.extend(feature(KmlGeometry::Point(point))),
+        Kml::LineString(line) => return features.extend(feature(KmlGeometry::LineString(line))),
+        Kml::LinearRing(ring) => return features.extend(feature(KmlGeometry::LinearRing(ring))),
+        Kml::Polygon(polygon) => return features.extend(feature(KmlGeometry::Polygon(polygon))),
+        Kml::MultiGeometry(multi) => {
+            return features.extend(feature(KmlGeometry::MultiGeometry(multi)));
+        }
+        _ => return,
+    };
+
+    for element in elements {
+        collect(element, features);
+    }
+}
+
+/// A feature of that geometry, without properties, unless Walkers cannot draw it.
+fn feature(geometry: KmlGeometry) -> Option<Feature> {
+    Geometry::<f64>::try_from(geometry)
+        .inspect_err(|err| warn!("Skipping a KML geometry: {err}"))
+        .ok()
+        .map(Feature::new)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn features(kml: &str) -> Vec<Feature> {
+        let source: KmlSource = kml.parse().unwrap();
+        match &*source.data() {
+            SourceData::Features(layers) => {
+                assert_eq!(layers.len(), 1);
+                layers[0].features.clone()
+            }
+            _ => panic!("expected features"),
+        }
+    }
+
+    #[test]
+    fn placemarks_in_folders_are_named() {
+        let features = features(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+            <kml xmlns="http://www.opengis.net/kml/2.2">
+              <Document>
+                <Folder>
+                  <Placemark>
+                    <name>Rynek</name>
+                    <Point><coordinates>17.032,51.110</coordinates></Point>
+                  </Placemark>
+                  <Placemark>
+                    <name>Walk</name>
+                    <description>Over the island</description>
+                    <LineString><coordinates>17.032,51.110 17.046,51.114</coordinates></LineString>
+                  </Placemark>
+                </Folder>
+              </Document>
+            </kml>"#,
+        );
+
+        assert_eq!(features.len(), 2);
+        assert!(matches!(features[0].geometry, Geometry::Point(_)));
+        assert_eq!(features[0].properties["name"], Value::from("Rynek"));
+        assert!(matches!(features[1].geometry, Geometry::LineString(_)));
+        assert_eq!(
+            features[1].properties["description"],
+            Value::from("Over the island")
+        );
+    }
+
+    #[test]
+    fn placemarks_without_geometry_are_left_out() {
+        let features = features(
+            r#"<kml xmlns="http://www.opengis.net/kml/2.2">
+              <Placemark><name>Nowhere</name></Placemark>
+            </kml>"#,
+        );
+
+        assert!(features.is_empty());
+    }
+
+    #[test]
+    fn invalid_kml_is_an_error() {
+        assert!("<kml></Document>".parse::<KmlSource>().is_err());
+    }
 }
