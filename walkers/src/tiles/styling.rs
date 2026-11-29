@@ -1,19 +1,12 @@
 use std::{ops::Range, sync::Arc};
 
 use egui::Context;
-use futures::{
-    SinkExt, StreamExt,
-    channel::mpsc::{Receiver, Sender, TryRecvError, channel},
-};
-use lru::LruCache;
 
 use super::{apply_style::apply_style, interpolate_from_lower_zoom};
 use crate::{
-    SourceData, Style, Tile, TileData, TileId, TilePiece, TiledSource, io::runtime::Runtime,
+    SourceData, Style, Tile, TileData, TileId, TilePiece, TiledSource,
+    jobs::{Job, Jobs},
 };
-
-/// How many tiles can wait to be styled. Arbitrary, the rest is asked for again later.
-const QUEUE_SIZE: usize = 8;
 
 /// A tile, as some layers of the style make it of the data of a source.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
@@ -28,47 +21,44 @@ struct Key {
     zoom: u8,
 }
 
-struct Request {
-    key: Key,
-    data: Arc<SourceData>,
-    tile_size: u32,
-}
-
 /// What a style makes of sources' tiles, styled in the background and kept in a cache.
 pub(crate) struct Styling {
-    /// Data to be styled by the styling thread.
-    request_tx: Sender<Request>,
-
-    /// Tiles that got styled and should be put in the cache. `None` if styling failed.
-    tile_rx: Receiver<(Key, Option<Tile>)>,
-
-    /// `None` while being styled, and forever if styling failed.
-    cache: LruCache<Key, Option<Tile>>,
-
-    /// Sent to be styled, but not back yet.
-    in_progress: usize,
-
-    #[allow(dead_code)] // Significant Drop
-    runtime: Runtime,
+    /// Tiles styled from a source's data, `tile_size` pixels wide. A tile that fails to style is
+    /// never tried again.
+    styled: Jobs<Key, (Arc<SourceData>, u32), Tile>,
 }
 
 impl Styling {
     pub(crate) fn new(style: Arc<Style>, egui_ctx: Context) -> Self {
-        let (request_tx, request_rx) = channel(QUEUE_SIZE);
-        let (tile_tx, tile_rx) = channel(QUEUE_SIZE);
-
-        let runtime = Runtime::new(style_continuously(style, request_rx, tile_tx, egui_ctx));
-
-        // Just arbitrary value which seemed right.
-        #[allow(clippy::unwrap_used)]
-        let cache_size = std::num::NonZeroUsize::new(256).unwrap();
+        // Up to 8 tiles wait to be styled, an arbitrary number. The rest are requested again
+        // later.
+        let queue_size = 8;
 
         Self {
-            request_tx,
-            tile_rx,
-            cache: LruCache::new(cache_size),
-            in_progress: 0,
-            runtime,
+            styled: Jobs::new(
+                1,
+                queue_size,
+                {
+                    let egui_ctx = egui_ctx.clone();
+                    move |key: Key, (data, tile_size): (Arc<SourceData>, u32)| {
+                        let tile = apply_style(
+                            &data,
+                            &style,
+                            key.layers.clone(),
+                            key.tile_id,
+                            key.zoom,
+                            tile_size,
+                        )
+                        // It would probably be more consistent to push it to the caller, but
+                        // it's not that important right now.
+                        .inspect_err(|err| log::warn!("{err}"))
+                        .ok()
+                        .map(|styled| Tile::from_styled(styled, &egui_ctx));
+                        std::future::ready(tile)
+                    }
+                },
+                egui_ctx,
+            ),
         }
     }
 
@@ -82,7 +72,7 @@ impl Styling {
         layers: Range<usize>,
         tile_id: TileId,
     ) -> Option<TilePiece> {
-        self.put_single_styled_tile_in_cache();
+        self.styled.receive();
 
         if !tile_id.valid() {
             return None;
@@ -102,10 +92,12 @@ impl Styling {
         };
 
         // Where the source has no such tile, the one of the zoom level below stands in.
-        while !self.cache.contains(&key(tile_id_to_style)) {
+        while !self.styled.contains(&key(tile_id_to_style)) {
             match source.data(tile_id_to_style) {
                 TileData::Ready(data) => {
-                    self.style(key(tile_id_to_style), data, source.tile_size());
+                    // If the queue is full, this tile is requested again on a later call.
+                    self.styled
+                        .request(key(tile_id_to_style), (data, source.tile_size()));
                     break;
                 }
                 TileData::Loading => break,
@@ -123,47 +115,7 @@ impl Styling {
 
     /// How many tiles are being styled right now.
     pub(crate) fn in_progress(&self) -> usize {
-        self.in_progress
-    }
-
-    /// Takes a single styled tile from the styling thread and puts it in the cache.
-    fn put_single_styled_tile_in_cache(&mut self) {
-        // This is called every frame, so take just one at the time.
-        match self.tile_rx.try_recv() {
-            Ok((key, tile)) => {
-                self.cache.put(key, tile);
-                self.in_progress -= 1;
-            }
-            Err(TryRecvError::Empty) => {
-                // No new tile was styled, just ignore.
-            }
-            Err(TryRecvError::Closed) => {
-                log::error!("Styling thread is dead");
-            }
-        }
-    }
-
-    /// Style `data` into the tile, unless there are too many waiting already, in which case it
-    /// has to be asked for again.
-    fn style(&mut self, key: Key, data: Arc<SourceData>, tile_size: u32) {
-        let request = Request {
-            key: key.clone(),
-            data,
-            tile_size,
-        };
-
-        match self.request_tx.try_send(request) {
-            Ok(()) => {
-                self.cache.put(key, None);
-                self.in_progress += 1;
-            }
-            Err(err) if err.is_full() => {
-                log::trace!("Styling queue is full.");
-            }
-            Err(err) => {
-                panic!("Failed to send {key:?} to be styled: {err}");
-            }
-        }
+        self.styled.in_progress()
     }
 
     /// That tile, `key` is of, if it is cached, otherwise the part of the nearest zoomed-out one
@@ -180,7 +132,7 @@ impl Styling {
                     ..key.clone()
                 };
 
-                if let Some(Some(tile)) = self.cache.get(&zoomed_key) {
+                if let Some(Job::Done(tile)) = self.styled.get(&zoomed_key) {
                     return Some(TilePiece {
                         tile: tile.clone(),
                         uv,
@@ -191,43 +143,6 @@ impl Styling {
 
         None
     }
-}
-
-/// Style the data coming through `request_rx`, until the main thread goes away.
-async fn style_continuously(
-    style: Arc<Style>,
-    mut request_rx: Receiver<Request>,
-    mut tile_tx: Sender<(Key, Option<Tile>)>,
-    egui_ctx: Context,
-) {
-    while let Some(Request {
-        key,
-        data,
-        tile_size,
-    }) = request_rx.next().await
-    {
-        let tile = apply_style(
-            &data,
-            &style,
-            key.layers.clone(),
-            key.tile_id,
-            key.zoom,
-            tile_size,
-        )
-        // It would probably be more consistent to push it to the caller, but it's not that
-        // important right now.
-        .inspect_err(|err| log::warn!("{err}"))
-        .ok()
-        .map(|styled| Tile::from_styled(styled, &egui_ctx));
-
-        // Failures too, so that the main thread knows they are no longer in progress.
-        if tile_tx.send((key, tile)).await.is_err() {
-            break;
-        }
-        egui_ctx.request_repaint();
-    }
-
-    log::debug!("Tile styling loop finished.");
 }
 
 #[cfg(test)]
@@ -386,21 +301,20 @@ mod tests {
         };
 
         // Empty data never makes a tile.
-        styling.style(
+        styling.styled.request(
             key.clone(),
-            Arc::new(SourceData::Encoded(bytes::Bytes::new())),
-            256,
+            (Arc::new(SourceData::Encoded(bytes::Bytes::new())), 256),
         );
         assert_eq!(styling.in_progress(), 1);
 
         let deadline = Instant::now() + Duration::from_secs(5);
         while styling.in_progress() > 0 {
             assert!(Instant::now() < deadline, "still in progress");
-            styling.put_single_styled_tile_in_cache();
+            styling.styled.receive();
             std::thread::sleep(Duration::from_millis(10));
         }
 
         // And it is not styled again.
-        assert!(styling.cache.contains(&key));
+        assert!(styling.styled.contains(&key));
     }
 }
