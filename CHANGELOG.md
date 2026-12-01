@@ -3,6 +3,10 @@
 All notable changes to the `walkers` crate will be documented in this file. `walkers_extras` is a
 playground and can change or break at any time without an entry here.
 
+## Unreleased
+
+* `egui` updated to 0.38.
+
 ## 0.67.0
 
 * New `contour` style layer, which traces elevation into contour lines, labelled where it has a
