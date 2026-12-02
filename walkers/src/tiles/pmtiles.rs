@@ -180,7 +180,7 @@ impl Fetch for PmTilesFetch {
 
     async fn fetch(&self, tile_id: TileId) -> Result<Bytes, Self::Error> {
         // TODO: Avoid reopening the file every time.
-        let reader = AsyncPmTilesReader::new_with_path(self.path.to_owned()).await?;
+        let reader = AsyncPmTilesReader::new_with_mmap_path(self.path.to_owned()).await?;
 
         reader
             .get_tile_decompressed(TileCoord::new(tile_id.zoom, tile_id.x, tile_id.y)?)
