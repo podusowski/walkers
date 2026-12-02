@@ -51,7 +51,7 @@ http-cache-reqwest = { version = "1.0.0-alpha.11", default-features = false, fea
   "reqwest-middleware",
   "url-standard",
 ] }
-hyper = { version = "1.13.0", features = ["full"] }
+hyper = { version = "1.13", features = ["full"] }
 hyper-util = { version = "0.1.21", features = ["full"] }
 image = { version = "0.25.10", default-features = false }
 kml = { version = "0.15.0", default-features = false, features = ["geo-types"] }
@@ -59,7 +59,7 @@ log = "0.4.35"
 lru = "0.19.2"
 lyon_path = "1.0"
 lyon_tessellation = "1.0"
-mvt-reader = "2.5.0"
+mvt-reader = "2.5"
 pmtiles = { version = "0.28.1", default-features = false, features = [
   "mmap-async-tokio",
 ] }
@@ -77,7 +77,7 @@ rstar = "0.13.0" # 0.14 duplicates the rstar 0.13 that `geo` 0.33 uses. Bump tog
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2.0"
-tokio = "1.54.1"
+tokio = "1.54"
 tokio-test = "0.4.6"
 wasm-bindgen-futures = "0.4.80"
 web-sys = "0.3.107"
