@@ -73,7 +73,7 @@ reqwest = { version = "0.13.5", default-features = false, features = [
 reqwest-middleware = "0.5.2"
 # Must be the version reqwest uses, or it will not recognize the `ClientConfig` in `HttpOptions`.
 rustls = { version = "0.23.46", default-features = false }
-rstar = "0.13.0"
+rstar = "0.13.0" # 0.14 duplicates the rstar 0.13 that `geo` 0.33 uses. Bump together with `geo`.
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2.0"
