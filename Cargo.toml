@@ -56,15 +56,15 @@ hyper-util = { version = "0.1.21", features = ["full"] }
 image = { version = "0.25.10", default-features = false }
 kml = { version = "0.15.0", default-features = false, features = ["geo-types"] }
 log = "0.4.35"
-lru = "0.19.0"
+lru = "0.19.2"
 lyon_path = "1.0"
 lyon_tessellation = "1.0"
-mvt-reader = "2.4"
+mvt-reader = "2.5.0"
 pmtiles = { version = "0.26.0", default-features = false, features = [
   "mmap-async-tokio",
 ] }
 quick-xml = "0.42.0"
-rand = { version = "0.10.2", features = ["std_rng"] } # StdRng
+rand = { version = "0.10.4", features = ["std_rng"] } # StdRng
 reqwest = { version = "0.13.5", default-features = false, features = [
   "rustls-no-provider",
   # 0.12 detected the system proxy unconditionally; in 0.13 it is a feature.
