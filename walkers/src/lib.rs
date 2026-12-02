@@ -95,3 +95,19 @@ pub use tiles::source::{SourceData, TileData, TiledSource};
 pub use tiles::{Tile, TileId, TilePiece, Tiles};
 pub use z_order::ZOrder;
 pub use zoom::InvalidZoom;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Apps keep these in state that is shared between threads.
+    #[test]
+    fn layers_are_send_and_sync() {
+        fn assert_send_sync<T: Send + Sync>() {}
+
+        assert_send_sync::<HttpTiles>();
+        assert_send_sync::<StyledSources>();
+        #[cfg(feature = "pmtiles")]
+        assert_send_sync::<PmTiles>();
+    }
+}
