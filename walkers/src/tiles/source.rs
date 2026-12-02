@@ -109,7 +109,7 @@ impl DemEncoding {
 
 /// Source of tiles' data, such as a tile server or a PMTiles file. It knows nothing about how the
 /// data is drawn, that is up to the style of [`crate::StyledSources`].
-pub trait TiledSource {
+pub trait TiledSource: Send + Sync {
     /// Data of that exact tile. Unless it is ready or missing, it is fetched in the background.
     fn data(&mut self, tile_id: TileId) -> TileData;
 
@@ -135,7 +135,7 @@ pub trait TiledSource {
 /// Source of data which does not come in tiles, such as an app's own features. It knows nothing
 /// about how the data is drawn, that is up to the style of [`crate::StyledSources`].
 #[cfg(feature = "vector")]
-pub trait Source {
+pub trait Source: Send + Sync {
     /// All of the data. A different `Arc` than the one before when the data has changed.
     fn data(&self) -> Arc<SourceData>;
 

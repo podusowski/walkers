@@ -48,6 +48,8 @@ playground and can change or break at any time without an entry here.
 * `symbol` layers put their icon along lines too, every `symbol-spacing` pixels, 250 unless the
   layer says, each turned the way the line goes there. A `Layout` written as a struct literal
   now needs `symbol_spacing`, or `..Default::default()`.
+* `TiledSource` and `Source` are `Send + Sync`, so that `HttpTiles`, `PmTiles` and
+  `StyledSources` are again, as they were before 0.66.0.
 
 ## 0.66.0
 
