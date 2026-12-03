@@ -3,7 +3,7 @@
 All notable changes to the `walkers` crate will be documented in this file. `walkers_extras` is a
 playground and can change or break at any time without an entry here.
 
-## Unreleased
+## 0.68.0
 
 * `egui` updated to 0.38.
 
