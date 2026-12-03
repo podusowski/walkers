@@ -105,7 +105,10 @@ mod tests {
     use super::*;
     use crate::{DemEncoding, lon_lat, sources::Attribution, tiles::heights::tests::tilted};
     use approx::assert_relative_eq;
-    use std::{cell::Cell, rc::Rc, sync::Arc};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
 
     /// The same Terrarium tile wherever there is one, which is from zoom 0 up to `deepest`.
     struct Terrain {
@@ -119,7 +122,7 @@ mod tests {
         loading_tiles: Vec<TileId>,
 
         /// How many times the data was asked for.
-        asked: Rc<Cell<usize>>,
+        asked: Arc<AtomicUsize>,
     }
 
     impl Terrain {
@@ -135,14 +138,14 @@ mod tests {
                 loading: false,
                 elevation: true,
                 loading_tiles: Vec::new(),
-                asked: Rc::default(),
+                asked: Arc::default(),
             }
         }
     }
 
     impl TiledSource for Terrain {
         fn data(&mut self, tile_id: TileId) -> TileData {
-            self.asked.set(self.asked.get() + 1);
+            self.asked.fetch_add(1, Ordering::Relaxed);
             if self.loading || self.loading_tiles.contains(&tile_id) {
                 TileData::Loading
             } else if tile_id.zoom > self.deepest {
@@ -220,7 +223,7 @@ mod tests {
             elevation.at(lon_lat(45.0, 0.0)).unwrap(),
             MIDDLE - 750.0 - 50.0
         );
-        assert_eq!(asked.get(), 4);
+        assert_eq!(asked.load(Ordering::Relaxed), 4);
     }
 
     #[test]
@@ -231,7 +234,7 @@ mod tests {
 
         elevation.at(lon_lat(0.0, 0.0));
         elevation.at(lon_lat(1.0, 1.0));
-        assert_eq!(asked.get(), 1);
+        assert_eq!(asked.load(Ordering::Relaxed), 1);
     }
 
     #[test]
@@ -302,6 +305,6 @@ mod tests {
         let mut elevation = Elevation::new(terrain);
 
         assert_eq!(elevation.at(a()), None);
-        assert_eq!(asked.get(), 1);
+        assert_eq!(asked.load(Ordering::Relaxed), 1);
     }
 }
