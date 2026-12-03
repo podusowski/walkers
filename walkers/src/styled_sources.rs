@@ -491,7 +491,7 @@ mod tests {
 
         let sizes: Vec<usize> = draw_rasters(&mut styled, 3)
             .iter()
-            .map(|piece| piece.image.0.size()[0])
+            .map(|piece| piece.image.0.resolution()[0])
             .collect();
         assert_eq!(sizes, [1, 2, 1]);
     }
@@ -511,7 +511,7 @@ mod tests {
 
         let sizes: Vec<usize> = draw_rasters(&mut styled, 2)
             .iter()
-            .map(|piece| piece.image.0.size()[0])
+            .map(|piece| piece.image.0.resolution()[0])
             .collect();
         assert_eq!(sizes, [1, 16]);
     }

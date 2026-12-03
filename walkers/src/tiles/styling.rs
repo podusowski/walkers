@@ -285,7 +285,7 @@ mod tests {
             panic!("no texture was made");
         };
         let egui::ImageData::Color(image) = &image.image;
-        let pixels = image.pixels.clone();
+        let pixels = image.pixels().to_vec();
 
         // Nothing is painted here to take the rest.
         delta.clear();

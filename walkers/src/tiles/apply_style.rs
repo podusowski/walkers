@@ -375,7 +375,7 @@ fn color_image(image: &RgbaImage, opacity: f32) -> ColorImage {
         image.as_flat_samples().as_slice(),
     );
     if opacity < 1.0 {
-        for pixel in &mut color_image.pixels {
+        for pixel in color_image.pixels_mut() {
             *pixel = pixel.gamma_multiply(opacity);
         }
     }
@@ -596,7 +596,7 @@ mod tests {
         ) else {
             panic!("expected an image");
         };
-        assert!(image.pixels.iter().all(|pixel| pixel.a() == 64));
+        assert!(image.pixels().iter().all(|pixel| pixel.a() == 64));
     }
 
     /// A point of the `mountain_peak` layer, put through a symbol layer of `layout`, in a style
