@@ -4,6 +4,7 @@
 mod canvas;
 mod center;
 mod io;
+mod jobs;
 mod layer;
 mod map;
 mod memory;

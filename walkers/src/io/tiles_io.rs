@@ -1,68 +1,54 @@
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use bytes::Bytes;
 use egui::Context;
-use futures::channel::mpsc::{Receiver, Sender, TryRecvError, TrySendError, channel};
-use lru::LruCache;
 
 #[cfg(feature = "vector")]
 use crate::DemEncoding;
 use crate::{
     SourceData, TileData, TileId,
-    io::{Fetch, fetch::fetch_continuously, runtime::Runtime},
+    io::Fetch,
+    jobs::{Job, Jobs},
 };
 
 /// Asynchronously fetch and cache tiles' data from different local and remote sources.
 pub struct TilesIo {
-    /// Tiles to be fetched by the IO thread.
-    request_tx: Sender<TileId>,
-
-    /// Tiles that got fetched and should be put in the cache.
-    tile_rx: Receiver<(TileId, Option<Bytes>)>,
-
-    /// Missing for good if fetching failed.
-    cache: LruCache<TileId, TileData>,
-    pub stats: Arc<Mutex<Stats>>,
+    /// Fetched tiles. A tile that fails to fetch is never tried again.
+    fetched: Jobs<TileId, (), Bytes>,
 
     /// Set if the tiles are elevation, packed that way.
     #[cfg(feature = "vector")]
     elevation: Option<DemEncoding>,
-
-    #[allow(dead_code)] // Significant Drop
-    runtime: Runtime,
 }
 
 impl TilesIo {
     pub fn new(fetch: impl Fetch + Send + Sync + 'static, egui_ctx: Context) -> Self {
-        let stats = Arc::new(Mutex::new(Stats { in_progress: 0 }));
-
-        // This ensures that newer requests are prioritized.
-        let channel_size = fetch.max_concurrency();
-
-        let (request_tx, request_rx) = channel(channel_size);
-        let (tile_tx, tile_rx) = channel(channel_size);
-
-        // This will run concurrently in a loop, handing downloads and talk with us via channels.
-        let runtime = Runtime::new(fetch_continuously(
-            fetch,
-            stats.clone(),
-            request_rx,
-            tile_tx,
-            egui_ctx,
-        ));
-
-        // Just arbitrary value which seemed right.
-        #[allow(clippy::unwrap_used)]
-        let cache_size = std::num::NonZeroUsize::new(256).unwrap();
+        // The queue holds no more fetches than run at once, so newer requests do not wait
+        // behind a long line of old ones.
+        let concurrency = fetch.max_concurrency();
+        let fetch = Arc::new(fetch);
 
         Self {
-            cache: LruCache::new(cache_size),
-            stats,
-            request_tx,
-            tile_rx,
+            fetched: Jobs::new(
+                concurrency,
+                concurrency,
+                move |tile_id, ()| {
+                    let fetch = fetch.clone();
+                    async move {
+                        log::trace!("Fetching tile: {tile_id:?}");
+                        // It would probably be more consistent to push it to the caller, but
+                        // it's not that important right now.
+                        fetch
+                            .fetch(tile_id)
+                            .await
+                            .inspect_err(|err| log::warn!("Fetch error: {err}"))
+                            .ok()
+                    }
+                },
+                egui_ctx,
+            ),
             #[cfg(feature = "vector")]
             elevation: None,
-            runtime,
         }
     }
 
@@ -73,61 +59,38 @@ impl TilesIo {
         self
     }
 
-    /// Takes a single fetched tile from the IO thread and puts it in the cache.
-    fn put_single_fetched_tile_in_cache(&mut self) {
-        // This is called every frame, so take just one at the time.
-        match self.tile_rx.try_recv() {
-            Ok((tile_id, None)) => {
-                self.cache.put(tile_id, TileData::Missing);
-            }
-            Ok((tile_id, Some(data))) => {
+    /// The tile's data, made sure to be fetched unless it is ready or missing.
+    pub fn data(&mut self, tile_id: TileId) -> TileData {
+        self.fetched.receive();
+
+        #[cfg(feature = "vector")]
+        let elevation = self.elevation;
+
+        match self.fetched.get(&tile_id) {
+            Some(Job::Pending) => TileData::Loading,
+            Some(Job::Failed) => TileData::Missing,
+            Some(Job::Done(data)) => {
+                let data = data.clone();
                 #[cfg(feature = "vector")]
-                let data = match self.elevation {
+                let data = match elevation {
                     Some(encoding) => SourceData::Elevation { data, encoding },
                     None => SourceData::Encoded(data),
                 };
                 #[cfg(not(feature = "vector"))]
                 let data = SourceData::Encoded(data);
-                self.cache.put(tile_id, TileData::Ready(Arc::new(data)));
+                TileData::Ready(Arc::new(data))
             }
-            Err(TryRecvError::Empty) => {
-                // No new tile was downloaded, just ignore.
-            }
-            Err(TryRecvError::Closed) => {
-                log::error!("IO thread is dead");
-            }
-        }
-    }
-
-    /// The tile's data, made sure to be fetched unless it is ready or missing.
-    pub fn data(&mut self, tile_id: TileId) -> TileData {
-        self.put_single_fetched_tile_in_cache();
-
-        match self
-            .cache
-            .try_get_or_insert(tile_id, || -> Result<TileData, TrySendError<TileId>> {
-                self.request_tx.try_send(tile_id)?;
-                log::trace!("Requested tile: {tile_id:?}");
-                Ok(TileData::Loading)
-            }) {
-            Ok(data) => data.to_owned(),
-            Err(err) if err.is_full() => {
-                // Trying to download too many tiles at once.
-                log::trace!("Request queue is full.");
+            None => {
+                // If the queue is full, this tile is requested again on a later call.
+                self.fetched.request(tile_id, ());
                 TileData::Loading
-            }
-            Err(err) => {
-                panic!("Failed to send tile request for {tile_id:?}: {err}");
             }
         }
     }
 
     pub fn stats(&self) -> Stats {
-        if let Ok(stats) = self.stats.lock() {
-            stats.clone()
-        } else {
-            // I really do not want this to return a Result.
-            Stats::default()
+        Stats {
+            in_progress: self.fetched.in_progress(),
         }
     }
 }
