@@ -137,6 +137,7 @@ fn latitude(tile_id: TileId, fraction: f32) -> f32 {
 struct Light {
     /// In radians, where the light comes from, clockwise from the north.
     direction: f32,
+    /// From 0 to 1.
     exaggeration: f32,
     shadow: [f32; 4],
     highlight: [f32; 4],
@@ -160,7 +161,7 @@ impl Light {
 
         Self {
             direction: float(&paint.hillshade_illumination_direction, 335.0).to_radians(),
-            exaggeration: float(&paint.hillshade_exaggeration, 0.5),
+            exaggeration: float(&paint.hillshade_exaggeration, 0.5).clamp(0.0, 1.0),
             shadow: color(&paint.hillshade_shadow_color, Color32::BLACK),
             highlight: color(&paint.hillshade_highlight_color, Color32::WHITE),
             accent: color(&paint.hillshade_accent_color, Color32::BLACK),
@@ -303,6 +304,19 @@ pub(crate) mod tests {
 
         let shaded = shade(&ramp(0.0, -20.0), &paint);
         assert!(shaded.iter().all(|pixel| *pixel == Color32::TRANSPARENT));
+    }
+
+    #[test]
+    fn exaggeration_is_at_most_one() {
+        let exaggerated = |exaggeration: f32| Paint {
+            hillshade_exaggeration: Some(Float(json!(exaggeration))),
+            ..Default::default()
+        };
+        let ground = ramp(0.0, -20.0);
+
+        let one = shade(&ground, &exaggerated(1.0));
+        assert!(middle(&one).a() > 0);
+        assert_eq!(shade(&ground, &exaggerated(1.5)), one);
     }
 
     /// The neighbors of edge pixels are in other tiles, so they must not shade differently, or
