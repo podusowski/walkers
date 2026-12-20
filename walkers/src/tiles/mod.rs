@@ -220,10 +220,34 @@ impl Tile {
         Self::Raster(ctx.load_texture("image", color_image, Default::default()))
     }
 
-    /// Draw the tile on the given `rect`. The `uv` parameter defines which part of the tile
-    /// should be drawn on the `rect`. `zoom` is the map's, and `map_rect` is where on the screen
-    /// the map is.
-    fn draw(
+    /// Draw the tile, without its labels, on `rect`, `uv` being which part of it goes there.
+    fn draw(&self, canvas: &mut Canvas, rect: Rect, uv: Rect, tile_size: u32) {
+        #[cfg(not(feature = "vector"))]
+        let _ = tile_size;
+
+        match self {
+            Tile::Raster(texture_handle) => {
+                canvas.add_raster(RasterImage(texture_handle.to_owned()), rect, uv);
+            }
+            #[cfg(feature = "vector")]
+            Tile::Vector { drawables, .. } => {
+                // Renderer needs to work on the full tile, before it was clipped with `uv`...
+                let transform = transform_onto(full_rect_of_clipped_tile(rect, uv), tile_size);
+
+                // ...and then it can be clipped to the `rect`.
+                canvas.add_drawables(
+                    crate::Drawables::merged(drawables.to_owned())
+                        .with_transform(transform)
+                        .with_clip_rect(rect),
+                );
+            }
+        }
+    }
+
+    /// Draw the labels of the part `uv` of the tile, drawn on `rect`, which are near enough the
+    /// map to be seen. `zoom` is the map's, and `map_rect` is where on the screen the map is.
+    #[cfg(feature = "vector")]
+    fn draw_symbols(
         &self,
         canvas: &mut Canvas,
         rect: Rect,
@@ -232,50 +256,33 @@ impl Tile {
         zoom: f64,
         map_rect: Rect,
     ) {
-        #[cfg(not(feature = "vector"))]
-        let _ = (tile_size, zoom, map_rect);
+        let Tile::Vector {
+            symbols: from_tile, ..
+        } = self
+        else {
+            return;
+        };
+        let transform = transform_onto(full_rect_of_clipped_tile(rect, uv), tile_size);
 
-        match self {
-            Tile::Raster(texture_handle) => {
-                canvas.add_raster(RasterImage(texture_handle.to_owned()), rect, uv);
-            }
-            #[cfg(feature = "vector")]
-            Tile::Vector {
-                drawables,
-                symbols: from_tile,
-            } => {
-                // Renderer needs to work on the full tile, before it was clipped with `uv`...
-                let full_rect = full_rect_of_clipped_tile(rect, uv);
-                let transform = transform_onto(full_rect, tile_size);
+        // Each piece of a tile carries all of its labels. Only those in the piece, and near
+        // enough the map to be seen, are given, so that the other pieces do not repeat them, and
+        // placing labels does not take longer the further the map is zoomed in.
+        let piece = Rect::from_min_max(
+            (uv.min.to_vec2() * tile_size as f32).to_pos2(),
+            (uv.max.to_vec2() * tile_size as f32).to_pos2(),
+        );
+        let near_map = transform.inverse() * map_rect.expand(LABEL_MARGIN);
+        let given = piece.intersect(near_map);
 
-                // ...and then it can be clipped to the `rect`.
-                canvas.add_drawables(
-                    crate::Drawables::merged(drawables.to_owned())
-                        .with_transform(transform)
-                        .with_clip_rect(rect),
-                );
-
-                // Each piece of a tile carries all of its labels. Only those in the piece, and near
-                // enough the map to be seen, are given, so that the other pieces do not repeat
-                // them, and placing labels does not take longer the further the map is zoomed in.
-                let piece = Rect::from_min_max(
-                    (uv.min.to_vec2() * tile_size as f32).to_pos2(),
-                    (uv.max.to_vec2() * tile_size as f32).to_pos2(),
-                );
-                let near_map = transform.inverse() * map_rect.expand(LABEL_MARGIN);
-                let given = piece.intersect(near_map);
-
-                let z_order = canvas.z_order();
-                for symbol in render::transformed_symbols(
-                    from_tile
-                        .iter()
-                        .filter(|symbol| contains_up_to_max(given, symbol.position)),
-                    transform,
-                    zoom - grid::zoom_offset(tile_size) as f64,
-                ) {
-                    canvas.add_symbol(z_order.combine(symbol.layer), symbol);
-                }
-            }
+        let z_order = canvas.z_order();
+        for symbol in render::transformed_symbols(
+            from_tile
+                .iter()
+                .filter(|symbol| contains_up_to_max(given, symbol.position)),
+            transform,
+            zoom - grid::zoom_offset(tile_size) as f64,
+        ) {
+            canvas.add_symbol(z_order.combine(symbol.layer), symbol);
         }
     }
 }
@@ -370,14 +377,11 @@ fn flood_fill_tiles(
         && meshes.insert(tile_id)
     {
         if let Some(tile) = at(tile_id) {
-            tile.tile.draw(
-                canvas,
-                rect(tile_screen_position, corrected_tile_size),
-                tile.uv,
-                tile_size,
-                zoom,
-                map_rect,
-            )
+            let tile_rect = rect(tile_screen_position, corrected_tile_size);
+            tile.tile.draw(canvas, tile_rect, tile.uv, tile_size);
+            #[cfg(feature = "vector")]
+            tile.tile
+                .draw_symbols(canvas, tile_rect, tile.uv, tile_size, zoom, map_rect);
         }
 
         for next_tile_id in [
