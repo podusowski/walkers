@@ -15,7 +15,7 @@ const PLACES: &str = "places";
 const PLACE: &str = "journal_place";
 const PENDING: &str = "journal_pending";
 
-/// The places, and the one being named, as features. Clones share them.
+/// The places, and the new one being added, as features. Clones share them.
 #[derive(Clone)]
 pub struct Places {
     source: MemorySource,
@@ -30,7 +30,7 @@ impl Default for Places {
 }
 
 impl Places {
-    /// Draw `places` from now on, and the one being named at `pending`.
+    /// Draw `places` from now on, and the new one being added at `pending`.
     pub fn show(&self, places: &[Place], pending: Option<Position>) {
         let features = places
             .iter()
@@ -55,7 +55,7 @@ impl Places {
 }
 
 /// Id of the topmost place which `basemap` draws at `position`, with the map at `zoom`. The place
-/// being named has none.
+/// being added has none.
 pub fn at(basemap: &mut StyledSources, position: Position, zoom: f64) -> Option<Uuid> {
     basemap
         .features_at(position, zoom)
@@ -88,7 +88,7 @@ fn layers() -> Vec<StyleLayer> {
                 ..Default::default()
             }),
         },
-        // the place being named, last so that nothing hides it
+        // the place being added, last so that nothing hides it
         StyleLayer::Symbol {
             source: Some(PLACES.into()),
             source_layer: PLACES.into(),
@@ -168,7 +168,7 @@ mod tests {
     }
 
     #[test]
-    fn the_place_being_named_is_shown_after_the_others() {
+    fn the_place_being_added_is_shown_after_the_others() {
         let places = Places::default();
         let rynek = Place::new(lon_lat(17.0321, 51.1101), "Rynek");
 
@@ -209,7 +209,7 @@ mod tests {
 
     /// Clicking it again moves it, rather than picking it.
     #[test]
-    fn the_place_being_named_is_not_found() {
+    fn the_place_being_added_is_not_found() {
         let places = Places::default();
         places.show(&[], Some(lon_lat(17.0321, 51.1101)));
 

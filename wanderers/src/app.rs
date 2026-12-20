@@ -25,9 +25,9 @@ fn today() -> Date {
     jiff::ZonedDateTime::now().date()
 }
 
-/// A place being named: a new one clicked on the map, or one of the journal's clicked to change
+/// A place being edited: a new one clicked on the map, or one of the journal's clicked to change
 /// it.
-struct Naming {
+struct Editing {
     /// A copy, which replaces the journal's once saved.
     place: Place,
 
@@ -39,7 +39,7 @@ struct Naming {
     asked_for_focus: bool,
 }
 
-impl Naming {
+impl Editing {
     /// Visited today, unless told otherwise.
     fn new(position: Position) -> Self {
         let mut place = Place::new(position, "");
@@ -63,7 +63,7 @@ impl Naming {
 }
 
 enum Outcome {
-    StillTyping,
+    StillOpen,
     Save,
     Remove,
     Cancel,
@@ -73,7 +73,7 @@ pub struct Wanderers {
     basemaps: Basemaps,
     map_memory: MapMemory,
     journal: Result<Journal, journal::Error>,
-    naming: Option<Naming>,
+    editing: Option<Editing>,
 
     /// The journal's places and the new one, as every basemap draws them.
     places: Places,
@@ -91,7 +91,7 @@ impl Wanderers {
             basemaps: basemaps(egui_ctx.clone(), places.clone()),
             map_memory: MapMemory::default(),
             journal: Journal::load(journal),
-            naming: None,
+            editing: None,
             places,
             thumbnails: Thumbnails::new(egui_ctx),
             problem: None,
@@ -109,15 +109,15 @@ impl Wanderers {
     /// Hand the places over to be drawn, after any change to them or to the new one.
     fn show_places(&self) {
         let pending = self
-            .naming
+            .editing
             .as_ref()
-            .filter(|naming| naming.new)
-            .map(|naming| naming.place.position);
+            .filter(|editing| editing.new)
+            .map(|editing| editing.place.position);
         self.places.show(self.journal_places(), pending);
     }
 
     /// A click on one of the journal's places opens it. A click anywhere else starts a new
-    /// place there, or moves the new one being named.
+    /// place there, or moves the new one being added.
     fn clicked(&mut self, position: Position) {
         let zoom = self.map_memory.zoom();
         let id = self
@@ -126,13 +126,13 @@ impl Wanderers {
             .and_then(|basemap| places::at(basemap, position, zoom));
         let opened = id.and_then(|id| {
             let place = self.journal_places().iter().find(|place| place.id == id)?;
-            Some(Naming::of(place))
+            Some(Editing::of(place))
         });
 
-        match (opened, &mut self.naming) {
-            (Some(opened), _) => self.naming = Some(opened),
-            (None, Some(naming)) if naming.new => naming.place.position = position,
-            (None, _) => self.naming = Some(Naming::new(position)),
+        match (opened, &mut self.editing) {
+            (Some(opened), _) => self.editing = Some(opened),
+            (None, Some(editing)) if editing.new => editing.place.position = position,
+            (None, _) => self.editing = Some(Editing::new(position)),
         }
     }
 
@@ -146,8 +146,8 @@ impl Wanderers {
         self.problem = journal.save().err().map(|error| error.to_string());
     }
 
-    fn save(&mut self, naming: Naming) {
-        let saved = naming.place;
+    fn save(&mut self, editing: Editing) {
+        let saved = editing.place;
         self.change(
             |places| match places.iter_mut().find(|place| place.id == saved.id) {
                 Some(place) => *place = saved,
@@ -156,8 +156,8 @@ impl Wanderers {
         );
     }
 
-    fn remove(&mut self, naming: Naming) {
-        let removed = naming.place.id;
+    fn remove(&mut self, editing: Editing) {
+        let removed = editing.place.id;
         self.change(|places| places.retain(|place| place.id != removed));
     }
 }
@@ -190,24 +190,24 @@ impl eframe::App for Wanderers {
             changed = true;
         }
 
-        if let Some(mut naming) = self.naming.take() {
+        if let Some(mut editing) = self.editing.take() {
             // A journal which could not be read cannot be changed anyway.
             let outcome = match &self.journal {
                 Ok(journal) => {
-                    choose_photos(ui, &mut naming, journal, &self.thumbnails);
-                    ask_for_name(ui, &mut naming, journal, &self.thumbnails)
+                    choose_photos(ui, &mut editing, journal, &self.thumbnails);
+                    edit_place(ui, &mut editing, journal, &self.thumbnails)
                 }
                 Err(_) => Outcome::Cancel,
             };
 
             match outcome {
-                Outcome::StillTyping => self.naming = Some(naming),
+                Outcome::StillOpen => self.editing = Some(editing),
                 Outcome::Save => {
-                    self.save(naming);
+                    self.save(editing);
                     changed = true;
                 }
                 Outcome::Remove => {
-                    self.remove(naming);
+                    self.remove(editing);
                     changed = true;
                 }
                 Outcome::Cancel => changed = true,
@@ -233,16 +233,16 @@ impl eframe::App for Wanderers {
     }
 }
 
-/// Asks for the date of the visit and the name of a place: a new one, or one of the journal's,
-/// which can also be removed.
-fn ask_for_name(
+/// The window with the date of the visit, the name and the photos of a place: a new one, or one
+/// of the journal's, which can also be removed.
+fn edit_place(
     ui: &Ui,
-    naming: &mut Naming,
+    editing: &mut Editing,
     journal: &Journal,
     thumbnails: &Thumbnails,
 ) -> Outcome {
-    let mut outcome = Outcome::StillTyping;
-    let title = if naming.new { "New place" } else { "Place" };
+    let mut outcome = Outcome::StillOpen;
+    let title = if editing.new { "New place" } else { "Place" };
 
     // Where it was before, until moved.
     let bottom = ui.ctx().content_rect().center_bottom() - vec2(0., 10.);
@@ -254,21 +254,21 @@ fn ask_for_name(
         .pivot(Align2::CENTER_BOTTOM)
         .default_pos(bottom)
         .show(ui.ctx(), |ui| {
-            match &mut naming.place.date {
+            match &mut editing.place.date {
                 Some(date) => {
                     ui.add(DatePickerButton::new(date));
                 }
                 None => {
                     if ui.button("Add the date of the visit").clicked() {
-                        naming.place.date = Some(today());
+                        editing.place.date = Some(today());
                     }
                 }
             }
 
-            let name = ui.text_edit_singleline(&mut naming.place.name);
+            let name = ui.text_edit_singleline(&mut editing.place.name);
 
-            if !naming.asked_for_focus {
-                naming.asked_for_focus = true;
+            if !editing.asked_for_focus {
+                editing.asked_for_focus = true;
                 name.request_focus();
             }
 
@@ -278,19 +278,19 @@ fn ask_for_name(
 
             ui.weak(format!(
                 "{:.04} {:.04}",
-                naming.place.position.x(),
-                naming.place.position.y()
+                editing.place.position.x(),
+                editing.place.position.y()
             ));
 
-            photos(ui, naming, journal, thumbnails);
+            photos(ui, editing, journal, thumbnails);
 
             ui.horizontal(|ui| {
-                let save = if naming.new { "Add" } else { "Save" };
+                let save = if editing.new { "Add" } else { "Save" };
                 if ui.button(save).clicked() {
                     outcome = Outcome::Save;
                 }
 
-                if !naming.new && ui.button("Remove").clicked() {
+                if !editing.new && ui.button("Remove").clicked() {
                     outcome = Outcome::Remove;
                 }
 
@@ -308,15 +308,15 @@ fn ask_for_name(
 const PHOTOS_WIDTH: f32 = 400.;
 
 /// The place's photos in a row, which scrolls once it is wide, and a way to choose them.
-fn photos(ui: &mut Ui, naming: &mut Naming, journal: &Journal, thumbnails: &Thumbnails) {
+fn photos(ui: &mut Ui, editing: &mut Editing, journal: &Journal, thumbnails: &Thumbnails) {
     let mut removed = None;
 
-    if !naming.place.photos.is_empty() {
+    if !editing.place.photos.is_empty() {
         ScrollArea::horizontal()
             .max_width(PHOTOS_WIDTH)
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    for (index, photo) in naming.place.photos.iter().enumerate() {
+                    for (index, photo) in editing.place.photos.iter().enumerate() {
                         tile(ui, thumbnails, &journal.photo(photo), false).context_menu(|ui| {
                             if ui.button("Remove from the place").clicked() {
                                 removed = Some(index);
@@ -328,28 +328,28 @@ fn photos(ui: &mut Ui, naming: &mut Naming, journal: &Journal, thumbnails: &Thum
     }
 
     if let Some(index) = removed {
-        naming.place.photos.remove(index);
+        editing.place.photos.remove(index);
     }
 
-    let choose = ui.add_enabled(naming.browser.is_none(), Button::new("Choose photos…"));
+    let choose = ui.add_enabled(editing.browser.is_none(), Button::new("Choose photos…"));
     if choose.clicked() {
-        naming.browser = Some(Browser::new(journal, naming.place.photos.clone()));
+        editing.browser = Some(Browser::new(journal, editing.place.photos.clone()));
     }
 }
 
 /// The window to choose the place's photos in, while it is open.
-fn choose_photos(ui: &Ui, naming: &mut Naming, journal: &Journal, thumbnails: &Thumbnails) {
-    let Some(browser) = &mut naming.browser else {
+fn choose_photos(ui: &Ui, editing: &mut Editing, journal: &Journal, thumbnails: &Thumbnails) {
+    let Some(browser) = &mut editing.browser else {
         return;
     };
 
     match browser.show(ui.ctx(), journal, thumbnails) {
         browser::Outcome::StillBrowsing => {}
         browser::Outcome::Done(chosen) => {
-            naming.place.photos = chosen;
-            naming.browser = None;
+            editing.place.photos = chosen;
+            editing.browser = None;
         }
-        browser::Outcome::Cancel => naming.browser = None,
+        browser::Outcome::Cancel => editing.browser = None,
     }
 }
 
