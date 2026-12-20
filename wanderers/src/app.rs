@@ -1,9 +1,11 @@
 use std::path::PathBuf;
 
 use egui::{
-    Align2, DragPanButtons, Image, Key, PointerButton, RichText, ScrollArea, Sense, Stroke,
+    Align2, DragPanButtons, Id, Image, Key, PointerButton, RichText, ScrollArea, Sense, Stroke,
     StrokeKind, Ui, Window, vec2,
 };
+use egui_extras::DatePickerButton;
+use jiff::civil::Date;
 use uuid::Uuid;
 use walkers::{Map, MapMemory, Position, lon_lat, sources};
 
@@ -18,6 +20,10 @@ fn home() -> Position {
     lon_lat(17.032094, 51.110090)
 }
 
+fn today() -> Date {
+    jiff::ZonedDateTime::now().date()
+}
+
 /// A place being named: a new one clicked on the map, or one of the journal's clicked to change
 /// it.
 struct Naming {
@@ -25,15 +31,18 @@ struct Naming {
     id: Option<Uuid>,
     position: Position,
     name: String,
+    date: Option<Date>,
     asked_for_focus: bool,
 }
 
 impl Naming {
+    /// Visited today, unless told otherwise.
     fn new(position: Position) -> Self {
         Self {
             id: None,
             position,
             name: String::new(),
+            date: Some(today()),
             asked_for_focus: false,
         }
     }
@@ -43,6 +52,7 @@ impl Naming {
             id: Some(place.id),
             position: place.position,
             name: place.name.to_owned(),
+            date: place.date,
             asked_for_focus: false,
         }
     }
@@ -131,10 +141,15 @@ impl Wanderers {
 
     fn save(&mut self, naming: Naming) {
         match naming.id {
-            None => self.change(|places| places.push(Place::new(naming.position, naming.name))),
+            None => self.change(|places| {
+                let mut place = Place::new(naming.position, naming.name);
+                place.date = naming.date;
+                places.push(place);
+            }),
             Some(id) => self.change(|places| {
                 if let Some(place) = places.iter_mut().find(|place| place.id == id) {
                     place.name = naming.name;
+                    place.date = naming.date;
                 }
             }),
         }
@@ -209,21 +224,36 @@ impl eframe::App for Wanderers {
     }
 }
 
-/// Asks for the name of a place: a new one, or one of the journal's, which can also be removed.
+/// Asks for the date of the visit and the name of a place: a new one, or one of the journal's,
+/// which can also be removed.
 fn ask_for_name(ui: &Ui, naming: &mut Naming) -> Outcome {
     let mut outcome = Outcome::StillTyping;
+    let title = if naming.id.is_some() {
+        "Place"
+    } else {
+        "New place"
+    };
 
-    Window::new("Place")
+    // Where it was before, until moved.
+    let bottom = ui.ctx().content_rect().center_bottom() - vec2(0., 10.);
+
+    Window::new(title)
+        .id(Id::unique("place"))
         .collapsible(false)
         .resizable(false)
-        .title_bar(false)
-        .anchor(Align2::CENTER_BOTTOM, [0., -10.])
+        .pivot(Align2::CENTER_BOTTOM)
+        .default_pos(bottom)
         .show(ui.ctx(), |ui| {
-            ui.label(format!(
-                "{:.04} {:.04}",
-                naming.position.x(),
-                naming.position.y()
-            ));
+            match &mut naming.date {
+                Some(date) => {
+                    ui.add(DatePickerButton::new(date));
+                }
+                None => {
+                    if ui.button("Add the date of the visit").clicked() {
+                        naming.date = Some(today());
+                    }
+                }
+            }
 
             let name = ui.text_edit_singleline(&mut naming.name);
 
@@ -235,6 +265,12 @@ fn ask_for_name(ui: &Ui, naming: &mut Naming) -> Outcome {
             if name.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) {
                 outcome = Outcome::Save;
             }
+
+            ui.weak(format!(
+                "{:.04} {:.04}",
+                naming.position.x(),
+                naming.position.y()
+            ));
 
             ui.horizontal(|ui| {
                 let save = if naming.id.is_some() { "Rename" } else { "Add" };

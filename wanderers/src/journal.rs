@@ -10,10 +10,12 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 
 use geojson::{Feature, FeatureCollection, GeoJson, Geometry, JsonObject, feature::Id};
+use jiff::civil::Date;
 use uuid::Uuid;
 use walkers::{Position, lon_lat};
 
 const NAME: &str = "name";
+const DATE: &str = "date";
 
 /// A single place in the journal.
 #[derive(Debug, Clone, PartialEq)]
@@ -22,6 +24,9 @@ pub struct Place {
     pub id: Uuid,
     pub position: Position,
     pub name: String,
+
+    /// Of the visit. Saved as `YYYY-MM-DD`.
+    pub date: Option<Date>,
 
     /// Properties we do not understand, kept so that saving does not destroy them.
     unknown_properties: JsonObject,
@@ -33,6 +38,7 @@ impl Place {
             id: Uuid::new_v4(),
             position,
             name: name.into(),
+            date: None,
             unknown_properties: JsonObject::new(),
         }
     }
@@ -66,11 +72,21 @@ impl Place {
             })
             .unwrap_or_default();
 
+        // One which cannot be read stays among the unknown properties, so that it is saved back.
+        let date = match properties.get(DATE) {
+            Some(serde_json::Value::String(date)) => date.parse().ok(),
+            _ => None,
+        };
+        if date.is_some() {
+            properties.remove(DATE);
+        }
+
         Some(Self {
             // Places from before ids, and ids given by other tools, get a new one.
             id: id.unwrap_or_else(Uuid::new_v4),
             position: lon_lat(longitude, latitude),
             name,
+            date,
             unknown_properties: properties,
         })
     }
@@ -78,6 +94,9 @@ impl Place {
     fn to_feature(&self) -> Feature {
         let mut properties = self.unknown_properties.clone();
         properties.insert(NAME.to_owned(), self.name.to_owned().into());
+        if let Some(date) = self.date {
+            properties.insert(DATE.to_owned(), date.to_string().into());
+        }
 
         Feature {
             id: Some(Id::String(self.id.to_string())),
@@ -394,6 +413,50 @@ mod tests {
             format!(r#"{{ "type": "FeatureCollection", "features": [{feature}, {feature}] }}"#);
 
         assert!(matches!(parse(&journal), Err(Error::RepeatedId(id)) if id.to_string() == ID));
+    }
+
+    /// The only place of a journal, with `properties`.
+    fn with_properties(properties: &str) -> Place {
+        let journal = format!(
+            r#"{{
+                "type": "Feature",
+                "geometry": {{ "type": "Point", "coordinates": [17.0321, 51.1101] }},
+                "properties": {properties}
+            }}"#
+        );
+        parse(&journal).unwrap().remove(0)
+    }
+
+    /// The feature's `properties`, as they are saved.
+    fn saved_properties(place: &Place) -> serde_json::Value {
+        let saved = serialize(std::slice::from_ref(place));
+        let json: serde_json::Value = serde_json::from_str(&saved).unwrap();
+        json["features"][0]["properties"].clone()
+    }
+
+    #[test]
+    fn the_date_of_a_visit_is_read_and_saved() {
+        let place = with_properties(r#"{ "name": "Rynek", "date": "2026-05-01" }"#);
+
+        assert_eq!(place.date, Some(jiff::civil::date(2026, 5, 1)));
+        assert_eq!(saved_properties(&place)["date"], "2026-05-01");
+    }
+
+    #[test]
+    fn places_can_have_no_date() {
+        let place = with_properties(r#"{ "name": "Rynek" }"#);
+
+        assert_eq!(place.date, None);
+        assert!(saved_properties(&place).get("date").is_none());
+    }
+
+    /// Such as one written by hand in another format, which is not ours to throw away.
+    #[test]
+    fn a_date_which_cannot_be_read_is_kept_as_it_is() {
+        let place = with_properties(r#"{ "name": "Rynek", "date": "1st of May" }"#);
+
+        assert_eq!(place.date, None);
+        assert_eq!(saved_properties(&place)["date"], "1st of May");
     }
 
     #[test]
