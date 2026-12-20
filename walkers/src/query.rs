@@ -7,12 +7,6 @@ use geo::{Contains as _, CoordNum, Distance as _, Euclidean, MapCoords as _};
 use geo_types::{LineString, Point, Polygon};
 use rstar::AABB;
 
-use super::{
-    LABEL_MARGIN, TileId,
-    apply_style::{Decoded, decode},
-    grid::{TILE_SIZE, style_zoom, tile_id_at, total_pixels, total_tiles},
-    interpolate_from_lower_zoom,
-};
 use crate::{
     Feature, FoundFeature, MercatorProjection, Pixels, Position, Projection as _, SourceData,
     Style, StyleLayer, TileData, TiledSource,
@@ -21,6 +15,12 @@ use crate::{
     render::{self, Geometry, symbol::tessellate_icons},
     style::{Filter, Layout, SourceLayer},
     styled_sources::Kind,
+    tiles::{
+        LABEL_MARGIN, TileId,
+        apply_style::{Decoded, decode},
+        grid::{TILE_SIZE, style_zoom, tile_id_at, total_pixels, total_tiles},
+        interpolate_from_lower_zoom,
+    },
     untiled::Untiled,
 };
 
@@ -813,7 +813,7 @@ mod tests {
         impl Wroclaw {
             fn data() -> bytes::Bytes {
                 bytes::Bytes::from_static(include_bytes!(
-                    "../../benches/wroclaw-14-8967-5477-openmaptiles.mvt"
+                    "../benches/wroclaw-14-8967-5477-openmaptiles.mvt"
                 ))
             }
         }

@@ -9,8 +9,8 @@ use crate::{
 };
 #[cfg(feature = "vector")]
 use crate::{
-    Drawables, Feature, Position, StyleLayer,
-    tiles::{apply_style::background, grid::style_zoom, query},
+    Drawables, Feature, Position, StyleLayer, query,
+    tiles::{apply_style::background, grid::style_zoom},
     untiled::Untiled,
 };
 
