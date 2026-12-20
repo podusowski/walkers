@@ -87,7 +87,7 @@ fn decode(
 }
 
 /// What `layers` of the style make of the `features` of an untiled source, in the map's pixels,
-/// at `zoom`. A background fills `extent` pixels from the map's top left corner.
+/// at `zoom`.
 #[cfg(feature = "vector")]
 pub(crate) fn apply_style_to_features(
     features: Vec<DecodedLayer>,
@@ -182,9 +182,6 @@ fn apply(
     // Indices stay those of the whole style, as they decide which labels win.
     for (index, layer) in layers.clone().zip(&style.layers[layers]) {
         match (layer, &decoded) {
-            (StyleLayer::Background { paint, .. }, Decoded::Features(_)) => {
-                drawables.push(background(paint, zoom, tile_size));
-            }
             (
                 StyleLayer::Fill {
                     source_layer,
@@ -392,14 +389,15 @@ fn opacity(paint: &Paint, zoom: u8) -> f32 {
         .map_or(1.0, |opacity| opacity.evaluate(&context))
 }
 
+/// A background layer of `paint`, at `zoom`, filling `rect`.
 #[cfg(feature = "vector")]
-fn background(paint: &Paint, zoom: u8, tile_size: u32) -> Drawable {
+pub(crate) fn background(paint: &Paint, zoom: u8, rect: emath::Rect) -> Drawable {
     let context = Context::new("None".to_string(), Default::default(), zoom);
     let color = paint
         .background_color
         .as_ref()
         .map_or(ecolor::Color32::WHITE, |color| color.evaluate(&context));
-    Drawable::background(tile_size as f32, color)
+    Drawable::Fill(crate::Mesh::rect(rect, color))
 }
 
 /// Features of the layers `source_layer` names, which `filter` lets through.

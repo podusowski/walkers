@@ -28,6 +28,12 @@ pub(crate) fn zoom_offset(source_tile_size: u32) -> i32 {
     (source_tile_size as f64 / TILE_SIZE as f64).log2().round() as i32
 }
 
+/// Zoom level of 512px tiles, which styles are written for, at the map's `zoom`.
+#[cfg(feature = "vector")]
+pub(crate) fn style_zoom(zoom: f64) -> u8 {
+    (zoom.round() as i32 - zoom_offset(512)).clamp(0, u8::MAX as i32) as u8
+}
+
 /// Calculate the tile coordinates for the given pixels of the map at `zoom`.
 pub(crate) fn tile_id_at(pixels: Pixels, zoom: f64, source_tile_size: u32) -> TileId {
     let total_pixels = total_pixels(zoom);

@@ -50,6 +50,14 @@ impl Style {
             .iter()
             .map(|layer| (layer.source(), layer.drawn()))
     }
+
+    /// Paint of the background, which only the first layer can be.
+    pub(crate) fn background(&self) -> Option<&Paint> {
+        match self.layers.first() {
+            Some(StyleLayer::Background { paint, .. }) => Some(paint),
+            _ => None,
+        }
+    }
 }
 
 /// Which layer, or layers, of a vector tile a style layer draws from.
