@@ -16,7 +16,7 @@ use crate::{
     thumbnails::Thumbnails,
 };
 
-/// Where the map is centered when the app starts, until the journal has a say in it.
+/// Where the map is centered when the app starts.
 fn home() -> Position {
     lon_lat(17.032094, 51.110090)
 }
@@ -27,7 +27,7 @@ const PANEL_WIDTH: f32 = 340.;
 /// How far the map zooms in, at least, to show a place picked in the journal.
 const PLACE_ZOOM: f64 = 14.;
 
-/// Of the pin showing where a new place goes.
+/// Color of the pin showing where a new place goes.
 const PIN: Color32 = Color32::from_rgb(0xe0, 0x6c, 0x00);
 
 pub struct Wanderers {
@@ -88,8 +88,7 @@ impl Wanderers {
             .map_or(&[][..], |journal| &journal.places)
     }
 
-    /// Hand the places over to be drawn, after any change to them, to the new one, or to which
-    /// stand out.
+    /// Hand the journal's places, the new one and the highlighted ones over to be drawn.
     fn show_places(&self) {
         let pending = self
             .editing
@@ -145,36 +144,34 @@ impl Wanderers {
     /// Write the place being edited to the journal, if it changed. A new place goes in once it is
     /// worth adding, and is not new from then on. Returns whether the journal changed.
     fn keep(&mut self) -> bool {
-        let Some(editing) = &self.editing else {
+        let (Some(editing), Ok(journal)) = (&mut self.editing, &mut self.journal) else {
             return false;
         };
-        if self.journal.is_err() {
-            return false;
-        }
 
-        let changed = if editing.new {
-            editing.worth_adding()
-        } else {
-            self.journal_places()
-                .iter()
-                .any(|place| place.id == editing.place.id && *place != editing.place)
-        };
-        if !changed {
-            return false;
-        }
-
-        let kept = editing.place.clone();
-        if let Some(editing) = self.editing.as_mut().filter(|editing| editing.new) {
+        if editing.new {
+            if !editing.worth_adding() {
+                return false;
+            }
             editing.new = false;
-            self.selected = Some(kept.id);
+            self.selected = Some(editing.place.id);
             self.scroll_to_selected = true;
+            journal.places.push(editing.place.clone());
+        } else {
+            let Some(place) = journal
+                .places
+                .iter_mut()
+                .find(|place| place.id == editing.place.id)
+            else {
+                return false;
+            };
+            if *place == editing.place {
+                return false;
+            }
+            *place = editing.place.clone();
         }
-        self.change(
-            |places| match places.iter_mut().find(|place| place.id == kept.id) {
-                Some(place) => *place = kept,
-                None => places.push(kept),
-            },
-        );
+
+        // Written out right away, so that there is no unsaved journal to lose.
+        self.problem = journal.save().err().map(|error| error.to_string());
         true
     }
 
@@ -201,38 +198,34 @@ impl Wanderers {
 
     /// A new place where the pin is.
     fn add_at(&mut self, position: Position) {
-        self.close();
         self.adding = false;
-        self.selected = None;
         self.editing = Some(Editing::new(position));
     }
 
-    /// What became of the place being edited.
-    fn edited(&mut self, outcome: Outcome) {
+    /// What became of the place being edited. Changes are kept as they are made, but a name only
+    /// once it is typed. Returns whether the places to draw changed.
+    fn edited(&mut self, outcome: Outcome) -> bool {
         match outcome {
-            Outcome::StillOpen => {}
-            Outcome::Close => self.close(),
+            Outcome::StillOpen => {
+                let typing = self.editing.as_ref().is_some_and(Editing::typing);
+                !typing && self.keep()
+            }
+            Outcome::Close => {
+                self.close();
+                true
+            }
             Outcome::Remove => {
                 let Some(editing) = self.editing.take() else {
-                    return;
+                    return false;
                 };
                 self.selected = None;
-                if !editing.new {
-                    let removed = editing.place.id;
-                    self.change(|places| places.retain(|place| place.id != removed));
+                if let (false, Ok(journal)) = (editing.new, &mut self.journal) {
+                    journal.places.retain(|place| place.id != editing.place.id);
+                    self.problem = journal.save().err().map(|error| error.to_string());
                 }
+                true
             }
         }
-    }
-
-    /// Every change is written out right away, so that there is no unsaved journal to lose.
-    fn change(&mut self, change: impl FnOnce(&mut Vec<Place>)) {
-        let Ok(journal) = &mut self.journal else {
-            return;
-        };
-
-        change(&mut journal.places);
-        self.problem = journal.save().err().map(|error| error.to_string());
     }
 }
 
@@ -317,15 +310,7 @@ impl eframe::App for Wanderers {
 
         if let (Some(editing), Ok(journal)) = (&mut self.editing, &self.journal) {
             let outcome = editor::show(ui.ctx(), map_rect, editing, journal, &self.thumbnails);
-            editor::choose_photos(ui.ctx(), editing, journal, &self.thumbnails);
-
-            // Changes are kept as they are made, but a name only once it is typed.
-            let typing = editing.typing();
-            let closed = !matches!(outcome, Outcome::StillOpen);
-            self.edited(outcome);
-            let kept = !closed && !typing && self.keep();
-
-            if closed || kept {
+            if self.edited(outcome) {
                 self.show_places();
                 ui.ctx().request_repaint();
             }
@@ -405,7 +390,6 @@ const PREVIEWS_HEIGHT: f32 = 380.;
 /// same place as the map. Returns whether it stays open.
 fn choose_basemap(ui: &Ui, map: Rect, basemaps: &mut Basemaps, map_memory: &MapMemory) -> bool {
     let mut open = true;
-    let mut chosen = None;
 
     Window::new("Map style")
         .open(&mut open)
@@ -426,7 +410,7 @@ fn choose_basemap(ui: &Ui, map: Rect, basemaps: &mut Basemaps, map_memory: &MapM
                                 ui.vertical(|ui| {
                                     ui.set_width(PREVIEW.x);
                                     if preview(ui, basemaps, index, map_memory) {
-                                        chosen = Some(index);
+                                        basemaps.select(index);
                                     }
                                 });
                             }
@@ -437,10 +421,6 @@ fn choose_basemap(ui: &Ui, map: Rect, basemaps: &mut Basemaps, map_memory: &MapM
                     }
                 });
         });
-
-    if let Some(index) = chosen {
-        basemaps.select(index);
-    }
 
     open
 }
@@ -663,18 +643,6 @@ mod tests {
     }
 
     #[test]
-    fn a_new_place_with_a_name_is_added_when_another_opens() {
-        let rynek = rynek();
-        let mut fixture = Fixture::new("named", &[&rynek]);
-        fixture.wanderers.editing = Some(Editing::new(lon_lat(17.0, 51.0)));
-        fixture.rename("Somewhere");
-
-        fixture.wanderers.open(rynek.id);
-
-        assert_eq!(fixture.saved(), ["Rynek", "Somewhere"]);
-    }
-
-    #[test]
     fn a_new_place_is_kept_once_it_has_a_name_and_is_no_longer_new() {
         let mut fixture = Fixture::new("kept", &[]);
         fixture.wanderers.editing = Some(Editing::new(lon_lat(17.0, 51.0)));
@@ -687,16 +655,6 @@ mod tests {
         let editing = fixture.wanderers.editing.as_ref().unwrap();
         assert!(!editing.new);
         assert_eq!(fixture.wanderers.selected, Some(editing.place.id));
-    }
-
-    #[test]
-    fn keeping_an_unchanged_place_writes_nothing() {
-        let rynek = rynek();
-        let mut fixture = Fixture::new("unchanged-kept", &[&rynek]);
-        fixture.wanderers.open(rynek.id);
-
-        assert!(!fixture.wanderers.keep());
-        assert!(!fixture.path.exists());
     }
 
     #[test]

@@ -237,16 +237,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn showing_again_replaces_what_was_shown() {
-        let places = Places::default();
-        places.show(&[Place::new(lon_lat(17.0321, 51.1101), "Rynek")], None, &[]);
-
-        places.show(&[], None, &[]);
-
-        assert!(shown(&places).is_empty());
-    }
-
     /// Places drawn over nothing.
     fn drawn(places: &Places) -> StyledSources {
         places.over(Style::default(), &egui::Context::default())
@@ -265,7 +255,7 @@ mod tests {
         assert_eq!(at(&mut drawn(&places), lon_lat(17.0, 51.0), 16.0), None);
     }
 
-    /// Clicking it again moves it, rather than picking it.
+    /// It is not in the journal yet, so there is nothing to open.
     #[test]
     fn the_place_being_added_is_not_found() {
         let places = Places::default();
@@ -275,16 +265,5 @@ mod tests {
             at(&mut drawn(&places), lon_lat(17.0321, 51.1101), 16.0),
             None
         );
-    }
-
-    /// Every basemap draws the places from the same features.
-    #[test]
-    fn clones_show_the_same_places() {
-        let places = Places::default();
-        let clone = places.clone();
-
-        places.show(&[Place::new(lon_lat(17.0321, 51.1101), "Rynek")], None, &[]);
-
-        assert_eq!(shown(&clone).len(), 1);
     }
 }

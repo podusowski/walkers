@@ -27,11 +27,11 @@ const MARGIN: f32 = 40.;
 /// Smallest the window gets, in points.
 const MIN: egui::Vec2 = vec2(320., 300.);
 
-pub fn today() -> Date {
+fn today() -> Date {
     jiff::ZonedDateTime::now().date()
 }
 
-/// A place being edited: a new one clicked on the map, or one of the journal's.
+/// A place being edited: a new one, or one of the journal's.
 pub struct Editing {
     /// A copy, which replaces the journal's once saved.
     pub place: Place,
@@ -61,13 +61,9 @@ impl Editing {
         let mut place = Place::new(position, "");
         place.date = Some(today());
         Self {
-            place,
             new: true,
-            shown: 0,
-            browser: None,
             wants_focus: true,
-            typing: false,
-            removing: false,
+            ..Self::of(&place)
         }
     }
 
@@ -101,7 +97,8 @@ pub enum Outcome {
 }
 
 /// The window with the place: its date and name, and one of its photos big with the others in a
-/// row under it. All of them change in place. It starts over most of the `map`.
+/// row under it. All of them change in place. It starts over most of the `map`. The window to
+/// choose the photos in shows over it, while open.
 pub fn show(
     ctx: &egui::Context,
     map: Rect,
@@ -109,7 +106,6 @@ pub fn show(
     journal: &Journal,
     thumbnails: &Thumbnails,
 ) -> Outcome {
-    let mut outcome = Outcome::StillOpen;
     let mut open = true;
     let title = if editing.new { "New place" } else { "Place" };
     let size = (map.size() - egui::Vec2::splat(2. * MARGIN)).min(MOST);
@@ -208,23 +204,27 @@ pub fn show(
             });
         });
 
+    // Escape closes the photo browser first, while it is open.
+    let escaped = editing.browser.is_none() && ctx.input(|input| input.key_pressed(Key::Escape));
+    choose_photos(ctx, editing, journal, thumbnails);
+
     if editing.removing {
         let center = window.map_or(map.center(), |window| window.response.rect.center());
-        match ask_to_remove(ctx, &editing.place.name, center) {
-            Some(true) => outcome = Outcome::Remove,
-            Some(false) => editing.removing = false,
-            None => {}
-        }
-        return outcome;
+        return match ask_to_remove(ctx, &editing.place.name, center) {
+            Some(true) => Outcome::Remove,
+            Some(false) => {
+                editing.removing = false;
+                Outcome::StillOpen
+            }
+            None => Outcome::StillOpen,
+        };
     }
 
-    // Escape belongs to the photo browser while it is open.
-    let escaped = editing.browser.is_none() && ctx.input(|input| input.key_pressed(Key::Escape));
     if !open || escaped {
-        outcome = Outcome::Close;
+        Outcome::Close
+    } else {
+        Outcome::StillOpen
     }
-
-    outcome
 }
 
 /// Asks whether to remove the place called `name`, in the middle of its window at `center`, with
@@ -342,7 +342,7 @@ fn photos(ui: &mut Ui, editing: &mut Editing, journal: &Journal, thumbnails: &Th
 }
 
 /// The window to choose the place's photos in, while it is open.
-pub fn choose_photos(
+fn choose_photos(
     ctx: &egui::Context,
     editing: &mut Editing,
     journal: &Journal,

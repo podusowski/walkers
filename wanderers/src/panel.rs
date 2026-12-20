@@ -18,7 +18,7 @@ const PHOTOS_SHOWN: usize = 5;
 
 /// Places visited in the same month.
 #[derive(Debug, PartialEq)]
-pub struct Month<'a> {
+struct Month<'a> {
     /// Such as "July 2025".
     pub title: String,
     pub places: Vec<&'a Place>,
@@ -26,7 +26,7 @@ pub struct Month<'a> {
 
 /// The newest visits first. Places of the same day stay in the journal's order. Those without a
 /// date come last.
-pub fn by_month(places: &[Place]) -> Vec<Month<'_>> {
+fn by_month(places: &[Place]) -> Vec<Month<'_>> {
     let mut sorted: Vec<&Place> = places.iter().collect();
     sorted.sort_by_key(|place| std::cmp::Reverse(place.date));
 
@@ -127,7 +127,7 @@ fn entry(
             day(ui, place.date);
 
             ui.vertical(|ui| {
-                let name = if place.name.is_empty() {
+                let name = if place.name.trim().is_empty() {
                     RichText::new("Unnamed place").italics()
                 } else {
                     RichText::new(&place.name)

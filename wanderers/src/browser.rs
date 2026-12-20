@@ -3,10 +3,13 @@
 use std::io;
 use std::path::Path;
 
-use egui::{Align2, Order, ScrollArea, Ui, Window, vec2};
+use egui::{Align2, Key, Order, ScrollArea, Ui, Window, vec2};
 
 use crate::journal::Journal;
-use crate::thumbnails::{TILE, Thumbnails, tile};
+use crate::thumbnails::{Thumbnails, tile};
+
+/// Side of the square a photo is shown in, in points.
+const PHOTO: f32 = 112.;
 
 /// Extensions of the files shown as photos, in lower case.
 const EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "webp"];
@@ -94,7 +97,7 @@ impl Browser {
         let mut go_to = None;
         let mut toggled = None;
 
-        // Near the top of the place's window, until moved.
+        // Near the top of the screen, until moved.
         let top = ctx.content_rect().center_top() + vec2(0., 50.);
 
         Window::new("Photos")
@@ -140,7 +143,7 @@ impl Browser {
                         for name in &listing.photos {
                             let photo = joined(&self.folder, name);
                             let chosen = self.chosen.contains(&photo);
-                            if tile(ui, thumbnails, &journal.photo(&photo), TILE, chosen).clicked()
+                            if tile(ui, thumbnails, &journal.photo(&photo), PHOTO, chosen).clicked()
                             {
                                 toggled = Some(photo);
                             }
@@ -156,8 +159,8 @@ impl Browser {
             self.toggle(photo);
         }
 
-        // Closed with the window's own button.
-        if !open {
+        // Closed with the window's own button, or Escape.
+        if !open || ctx.input(|input| input.key_pressed(Key::Escape)) {
             outcome = Outcome::Cancel;
         }
         outcome

@@ -409,11 +409,11 @@ mod tests {
 
     const ID: &str = "67e55044-10b1-426f-9247-bb680e5fe0c8";
 
-    /// The feature's `id`, as it is saved.
-    fn saved_id(place: &Place) -> serde_json::Value {
+    /// The place's feature, as it is saved.
+    fn saved(place: &Place) -> serde_json::Value {
         let saved = serialize(std::slice::from_ref(place));
         let json: serde_json::Value = serde_json::from_str(&saved).unwrap();
-        json["features"][0]["id"].clone()
+        json["features"][0].clone()
     }
 
     fn with_id(id: &str) -> String {
@@ -430,7 +430,7 @@ mod tests {
     #[test]
     fn a_place_is_saved_with_its_id() {
         let place = Place::new(lon_lat(17.0321, 51.1101), "Rynek");
-        assert_eq!(saved_id(&place), place.id.to_string());
+        assert_eq!(saved(&place)["id"], place.id.to_string());
     }
 
     #[test]
@@ -450,7 +450,7 @@ mod tests {
     fn an_id_which_is_not_a_uuid_is_replaced() {
         for id in [r#""rynek""#, "7"] {
             let place = &parse(&with_id(id)).unwrap()[0];
-            assert_eq!(saved_id(place), place.id.to_string());
+            assert_eq!(saved(place)["id"], place.id.to_string());
         }
     }
 
@@ -476,19 +476,12 @@ mod tests {
         parse(&journal).unwrap().remove(0)
     }
 
-    /// The feature's `properties`, as they are saved.
-    fn saved_properties(place: &Place) -> serde_json::Value {
-        let saved = serialize(std::slice::from_ref(place));
-        let json: serde_json::Value = serde_json::from_str(&saved).unwrap();
-        json["features"][0]["properties"].clone()
-    }
-
     #[test]
     fn the_date_of_a_visit_is_read_and_saved() {
         let place = with_properties(r#"{ "name": "Rynek", "date": "2026-05-01" }"#);
 
         assert_eq!(place.date, Some(jiff::civil::date(2026, 5, 1)));
-        assert_eq!(saved_properties(&place)["date"], "2026-05-01");
+        assert_eq!(saved(&place)["properties"]["date"], "2026-05-01");
     }
 
     #[test]
@@ -496,7 +489,7 @@ mod tests {
         let place = with_properties(r#"{ "name": "Rynek" }"#);
 
         assert_eq!(place.date, None);
-        assert!(saved_properties(&place).get("date").is_none());
+        assert!(saved(&place)["properties"].get("date").is_none());
     }
 
     /// Such as one written by hand in another format, which is not ours to throw away.
@@ -505,7 +498,7 @@ mod tests {
         let place = with_properties(r#"{ "name": "Rynek", "date": "1st of May" }"#);
 
         assert_eq!(place.date, None);
-        assert_eq!(saved_properties(&place)["date"], "1st of May");
+        assert_eq!(saved(&place)["properties"]["date"], "1st of May");
     }
 
     #[test]
@@ -516,7 +509,7 @@ mod tests {
 
         assert_eq!(place.photos, ["2024/Wrocław/IMG_1234.jpg", "IMG_1240.jpg"]);
         assert_eq!(
-            saved_properties(&place)["photos"],
+            saved(&place)["properties"]["photos"],
             serde_json::json!(["2024/Wrocław/IMG_1234.jpg", "IMG_1240.jpg"])
         );
     }
@@ -526,7 +519,7 @@ mod tests {
         let place = with_properties(r#"{ "name": "Rynek" }"#);
 
         assert!(place.photos.is_empty());
-        assert!(saved_properties(&place).get("photos").is_none());
+        assert!(saved(&place)["properties"].get("photos").is_none());
     }
 
     /// Such as one written by hand, which is not ours to throw away.
@@ -535,7 +528,7 @@ mod tests {
         let place = with_properties(r#"{ "name": "Rynek", "photos": "IMG_1234.jpg" }"#);
 
         assert!(place.photos.is_empty());
-        assert_eq!(saved_properties(&place)["photos"], "IMG_1234.jpg");
+        assert_eq!(saved(&place)["properties"]["photos"], "IMG_1234.jpg");
     }
 
     #[test]
@@ -552,17 +545,15 @@ mod tests {
 
     #[test]
     fn photos_are_found_next_to_the_journal() {
-        assert_eq!(
-            on_the_nas().photo("2024/IMG_1234.jpg"),
-            PathBuf::from("/nas/photos/2024/IMG_1234.jpg")
-        );
-    }
-
-    fn on_the_nas() -> Journal {
-        Journal {
+        let journal = Journal {
             path: PathBuf::from("/nas/photos/wanderers.geojson"),
             places: Vec::new(),
-        }
+        };
+
+        assert_eq!(
+            journal.photo("2024/IMG_1234.jpg"),
+            PathBuf::from("/nas/photos/2024/IMG_1234.jpg")
+        );
     }
 
     #[test]

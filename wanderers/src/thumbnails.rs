@@ -11,13 +11,10 @@ use egui::{
 use image::{DynamicImage, ImageDecoder as _, ImageReader};
 
 /// Longest side of a photo made for a tile, in pixels.
-pub const SMALL: u32 = 256;
+const SMALL: u32 = 256;
 
 /// Longest side of a photo made to be looked at, in pixels.
-pub const LARGE: u32 = 1600;
-
-/// Side of the square a photo is shown in, in points.
-pub const TILE: f32 = 112.;
+const LARGE: u32 = 1600;
 
 /// Smaller copies of photos, made one at a time on a thread of their own, and kept for as long as
 /// the app runs.
@@ -27,7 +24,7 @@ pub struct Thumbnails {
 }
 
 #[derive(Clone)]
-pub enum Thumbnail {
+enum Thumbnail {
     Making,
     Made(TextureHandle),
 
@@ -66,7 +63,7 @@ impl Thumbnails {
 
     /// Of the photo at `path`, no bigger than `longest` pixels on either side. One not asked for
     /// before starts being made.
-    pub fn get(&self, path: &Path, longest: u32) -> Thumbnail {
+    fn get(&self, path: &Path, longest: u32) -> Thumbnail {
         let key = (path.to_owned(), longest);
         let mut made = self.made.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(thumbnail) = made.get(&key) {
