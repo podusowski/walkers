@@ -1,8 +1,8 @@
 //! Changing a place: its date, name and photos.
 
 use egui::{
-    Align, Align2, Button, Id, Key, Layout, Order, Rect, RichText, ScrollArea, Sense, TextEdit,
-    TextStyle, Ui, UiBuilder, Window, vec2,
+    Align, Align2, Button, Id, Key, Layout, Modal, Order, Pos2, Rect, RichText, ScrollArea, Sense,
+    TextEdit, TextStyle, Ui, UiBuilder, Window, vec2,
 };
 use egui_extras::DatePickerButton;
 use jiff::civil::Date;
@@ -50,6 +50,9 @@ pub struct Editing {
 
     /// The name has the keyboard, so it is still being typed.
     typing: bool,
+
+    /// Asking whether to really remove the place.
+    removing: bool,
 }
 
 impl Editing {
@@ -64,6 +67,7 @@ impl Editing {
             browser: None,
             wants_focus: true,
             typing: false,
+            removing: false,
         }
     }
 
@@ -75,6 +79,7 @@ impl Editing {
             browser: None,
             wants_focus: false,
             typing: false,
+            removing: false,
         }
     }
 
@@ -109,7 +114,7 @@ pub fn show(
     let title = if editing.new { "New place" } else { "Place" };
     let size = (map.size() - egui::Vec2::splat(2. * MARGIN)).min(MOST);
 
-    Window::new(title)
+    let window = Window::new(title)
         .id(Id::unique("place"))
         .collapsible(false)
         .open(&mut open)
@@ -195,13 +200,23 @@ pub fn show(
                     if !editing.new {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui.small_button("Remove the place").clicked() {
-                                outcome = Outcome::Remove;
+                                editing.removing = true;
                             }
                         });
                     }
                 });
             });
         });
+
+    if editing.removing {
+        let center = window.map_or(map.center(), |window| window.response.rect.center());
+        match ask_to_remove(ctx, &editing.place.name, center) {
+            Some(true) => outcome = Outcome::Remove,
+            Some(false) => editing.removing = false,
+            None => {}
+        }
+        return outcome;
+    }
 
     // Escape belongs to the photo browser while it is open.
     let escaped = editing.browser.is_none() && ctx.input(|input| input.key_pressed(Key::Escape));
@@ -210,6 +225,43 @@ pub fn show(
     }
 
     outcome
+}
+
+/// Asks whether to remove the place called `name`, in the middle of its window at `center`, with
+/// everything else out of reach. Returns the answer, once there is one. Escape or a click beside it
+/// is a no.
+fn ask_to_remove(ctx: &egui::Context, name: &str, center: Pos2) -> Option<bool> {
+    let mut answer = None;
+
+    let area = Modal::default_area(Id::unique("remove place"))
+        .anchor(Align2::CENTER_CENTER, center - ctx.content_rect().center());
+    let modal = Modal::new(Id::unique("remove place"))
+        .area(area)
+        .show(ctx, |ui| {
+            ui.set_max_width(320.);
+            let question = if name.trim().is_empty() {
+                "Remove this place from the journal?".to_owned()
+            } else {
+                format!("Remove {name} from the journal?")
+            };
+            ui.heading(question);
+            ui.label("Its photos stay where they are.");
+            ui.add_space(8.);
+
+            ui.horizontal(|ui| {
+                if ui.button("Remove").clicked() {
+                    answer = Some(true);
+                }
+                if ui.button("Keep it").clicked() {
+                    answer = Some(false);
+                }
+            });
+        });
+
+    if modal.should_close() && answer.is_none() {
+        answer = Some(false);
+    }
+    answer
 }
 
 /// The photo shown big, filling `rect`, with buttons over its sides to show the one before or
