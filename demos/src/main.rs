@@ -4,6 +4,7 @@ mod features;
 mod geojson;
 mod raster;
 mod waymark;
+mod whats_here;
 
 use eframe::{App, CreationContext};
 
@@ -15,6 +16,9 @@ const DEMOS: &[(&str, New)] = &[
     ("waymark", |cc| Box::new(waymark::WaymarkMap::new(cc))),
     ("features", |cc| Box::new(features::FeaturesMap::new(cc))),
     ("geojson", |cc| Box::new(geojson::GeoJsonMap::new(cc))),
+    ("whats-here", |cc| {
+        Box::new(whats_here::WhatsHereMap::new(cc))
+    }),
 ];
 
 /// The demo called `name`, or `None` if there is no such demo.

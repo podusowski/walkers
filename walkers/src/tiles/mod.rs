@@ -9,6 +9,8 @@ pub(crate) mod http;
 mod mvt;
 #[cfg(feature = "pmtiles")]
 pub(crate) mod pmtiles;
+#[cfg(feature = "vector")]
+pub(crate) mod query;
 pub(crate) mod source;
 pub(crate) mod styling;
 

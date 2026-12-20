@@ -66,7 +66,7 @@ pub(crate) fn apply_style(
     apply(decoded, style, layers, tile_id, zoom, tile_size)
 }
 
-fn decode(
+pub(crate) fn decode(
     data: &SourceData,
     style: &Style,
     layers: Range<usize>,

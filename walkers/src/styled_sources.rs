@@ -9,8 +9,8 @@ use crate::{
 };
 #[cfg(feature = "vector")]
 use crate::{
-    Drawables, StyleLayer,
-    tiles::{apply_style::background, grid::style_zoom},
+    Drawables, Feature, Position, StyleLayer,
+    tiles::{apply_style::background, grid::style_zoom, query},
     untiled::Untiled,
 };
 
@@ -127,6 +127,41 @@ impl StyledSources {
         }
     }
 
+    /// Features which the style draws at `position`, with the map at `zoom`, topmost first. Only
+    /// tiled sources are looked at, and only the tiles they have ready.
+    #[cfg(feature = "vector")]
+    pub fn features_at(&mut self, position: Position, zoom: f64) -> Vec<FoundFeature> {
+        let Self {
+            style,
+            sources,
+            consecutive_layers,
+            ..
+        } = self;
+        let consecutive_layers =
+            consecutive_layers.get_or_insert_with(|| consecutive_layers_of(style, sources));
+
+        let tiled = sources
+            .iter_mut()
+            .enumerate()
+            .filter_map(|(index, (name, source))| {
+                let Kind::Tiled(source) = source else {
+                    return None;
+                };
+                let layers = consecutive_layers
+                    .iter()
+                    .filter(|(source, _)| *source == index)
+                    .flat_map(|(_, layers)| layers.clone())
+                    .collect();
+                Some((
+                    name.as_str(),
+                    source.as_mut() as &mut dyn TiledSource,
+                    layers,
+                ))
+            });
+
+        query::features_at(style, tiled, position, zoom)
+    }
+
     /// That tile, with the whole style drawn from the first source as one tile.
     pub(crate) fn single_source_at(&mut self, tile_id: TileId) -> Option<TilePiece> {
         let Self {
@@ -140,6 +175,18 @@ impl StyledSources {
         };
         styling.at(0, source.as_mut(), 0..style.layer_sources().len(), tile_id)
     }
+}
+
+/// A feature which the style of a [`StyledSources`] draws at a position.
+#[cfg(feature = "vector")]
+#[derive(Clone, Debug, PartialEq)]
+pub struct FoundFeature {
+    /// Name of the source it comes from.
+    pub source: String,
+    pub source_layer: String,
+
+    /// In longitude and latitude.
+    pub feature: Feature,
 }
 
 impl Layer for &mut StyledSources {

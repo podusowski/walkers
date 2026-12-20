@@ -84,6 +84,8 @@ pub use style::{
     Color, Dasharray, Filter, Float, IconGeometry, IconShape, Layout, Paint, SourceLayer,
     StyleLayer, Value, exponential_zoom_interpolation, json, linear_zoom_interpolation,
 };
+#[cfg(feature = "vector")]
+pub use styled_sources::FoundFeature;
 pub use styled_sources::StyledSources;
 #[cfg(feature = "vector")]
 pub use symbol::{Anchor, Placed, Placement, Symbol, Text, place_symbols};
