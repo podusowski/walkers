@@ -1,8 +1,8 @@
 //! The journal's places, listed by when they were visited.
 
 use egui::{
-    Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, ScrollArea, Sense, Separator,
-    Shape, Ui, vec2,
+    Align, Button, Color32, CornerRadius, Frame, Layout, Margin, RichText, ScrollArea, Sense,
+    Separator, Shape, Ui, vec2,
 };
 use jiff::civil::Date;
 use uuid::Uuid;
@@ -51,21 +51,30 @@ pub fn by_month(places: &[Place]) -> Vec<Month<'_>> {
 pub struct Picked {
     pub clicked: Option<Uuid>,
     pub hovered: Option<Uuid>,
+
+    /// A new place is to be added.
+    pub add: bool,
 }
 
-/// The journal's places, by month. The `selected` one stands out, and is scrolled to if
-/// `scroll_to_selected`.
+/// The journal's places, by month, and a button to add one unless `adding` already. The
+/// `selected` place stands out, and is scrolled to if `scroll_to_selected`.
 pub fn show(
     ui: &mut Ui,
     journal: &Journal,
     selected: Option<Uuid>,
     scroll_to_selected: bool,
+    adding: bool,
     thumbnails: &Thumbnails,
 ) -> Picked {
     let mut picked = Picked::default();
 
     ui.add_space(8.);
-    ui.heading("Journal");
+    ui.horizontal(|ui| {
+        ui.heading("Journal");
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            picked.add = ui.add_enabled(!adding, Button::new("+ Add")).clicked();
+        });
+    });
     ui.weak(match journal.places.len() {
         1 => "1 place".to_owned(),
         count => format!("{count} places"),

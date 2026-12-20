@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 
 use egui::{
-    Align2, Button, DragPanButtons, Image, Order, Panel, PointerButton, Rect, RichText, ScrollArea,
-    Sense, Stroke, StrokeKind, Ui, Window, vec2,
+    Align2, Button, Color32, DragPanButtons, Image, Key, Order, Painter, Panel, PointerButton,
+    Pos2, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, Window, vec2,
 };
 use uuid::Uuid;
 use walkers::{Map, MapMemory, Position, lon_lat, sources};
@@ -27,6 +27,9 @@ const PANEL_WIDTH: f32 = 340.;
 /// How far the map zooms in, at least, to show a place picked in the journal.
 const PLACE_ZOOM: f64 = 14.;
 
+/// Of the pin showing where a new place goes.
+const PIN: Color32 = Color32::from_rgb(0xe0, 0x6c, 0x00);
+
 pub struct Wanderers {
     basemaps: Basemaps,
 
@@ -36,6 +39,9 @@ pub struct Wanderers {
     map_memory: MapMemory,
     journal: Result<Journal, journal::Error>,
     editing: Option<Editing>,
+
+    /// A pin in the middle of the map shows where a new place goes.
+    adding: bool,
 
     /// The place picked in the journal or on the map.
     selected: Option<Uuid>,
@@ -64,6 +70,7 @@ impl Wanderers {
             map_memory: MapMemory::default(),
             journal: Journal::load(journal),
             editing: None,
+            adding: false,
             selected: None,
             hovered: None,
             scroll_to_selected: false,
@@ -111,8 +118,9 @@ impl Wanderers {
     }
 
     /// The place with `id` is selected and edited, unless it is already. A place edited before
-    /// keeps its changes.
+    /// keeps its changes. Adding a place stops.
     fn open(&mut self, id: Uuid) {
+        self.adding = false;
         self.selected = Some(id);
         if self
             .editing
@@ -170,8 +178,7 @@ impl Wanderers {
         true
     }
 
-    /// A click on one of the journal's places opens it. A click anywhere else starts a new
-    /// place there, or moves the new one being added.
+    /// A click on one of the journal's places opens it. A click anywhere else does nothing.
     fn clicked(&mut self, position: Position) {
         let zoom = self.map_memory.zoom();
         let id = self
@@ -182,15 +189,20 @@ impl Wanderers {
         if let Some(id) = id {
             self.open(id);
             self.scroll_to_selected = true;
-            return;
         }
+    }
 
-        if let Some(editing) = self.editing.as_mut().filter(|editing| editing.new) {
-            editing.place.position = position;
-            return;
-        }
-
+    /// Show the pin, for the map to be moved under it. The open place is closed.
+    fn start_adding(&mut self) {
         self.close();
+        self.selected = None;
+        self.adding = true;
+    }
+
+    /// A new place where the pin is.
+    fn add_at(&mut self, position: Position) {
+        self.close();
+        self.adding = false;
         self.selected = None;
         self.editing = Some(Editing::new(position));
     }
@@ -234,6 +246,7 @@ impl eframe::App for Wanderers {
                     journal,
                     self.selected,
                     self.scroll_to_selected,
+                    self.adding,
                     &self.thumbnails,
                 ),
                 Err(_) => Picked::default(),
@@ -245,7 +258,10 @@ impl eframe::App for Wanderers {
         if let Some(id) = picked.clicked {
             self.picked(id);
         }
-        if picked.clicked.is_some() || picked.hovered != self.hovered {
+        if picked.add {
+            self.start_adding();
+        }
+        if picked.clicked.is_some() || picked.add || picked.hovered != self.hovered {
             self.hovered = picked.hovered;
             self.show_places();
         }
@@ -259,18 +275,38 @@ impl eframe::App for Wanderers {
             map = map.with_layer(basemap, 1.0);
         }
 
-        let clicked_at = map
-            .show(ui, |_, response, projector, _| {
+        let adding = self.adding;
+        let (clicked_at, center) = map
+            .show(ui, |ui, response, projector, _| {
+                let middle = response.rect.center();
+                if adding {
+                    pin(ui.painter(), middle);
+                }
+                let center = projector.unproject(middle.to_vec2());
+
                 // `changed` tells a click apart from the end of a drag across the map.
                 if response.changed() || !response.clicked_by(PointerButton::Primary) {
-                    return None;
+                    return (None, center);
                 }
 
-                response
+                let clicked_at = response
                     .interact_pointer_pos()
-                    .map(|clicked_at| projector.unproject(clicked_at.to_vec2()))
+                    .map(|clicked_at| projector.unproject(clicked_at.to_vec2()));
+                (clicked_at, center)
             })
             .inner;
+
+        if self.adding {
+            match add_here(ui, map_rect) {
+                Some(true) => {
+                    self.add_at(center);
+                    self.show_places();
+                    ui.ctx().request_repaint();
+                }
+                Some(false) => self.adding = false,
+                None => {}
+            }
+        }
 
         // The map was already drawn this frame, so the change shows in the next one.
         if let Some(position) = clicked_at {
@@ -313,6 +349,46 @@ impl eframe::App for Wanderers {
             _ => {}
         }
     }
+}
+
+/// A pin with its tip at `tip`.
+fn pin(painter: &Painter, tip: Pos2) {
+    let head = tip - vec2(0., 24.);
+    painter.line_segment([head, tip], Stroke::new(4., Color32::WHITE));
+    painter.line_segment([head, tip], Stroke::new(2., PIN));
+    painter.circle(head, 9., PIN, Stroke::new(2., Color32::WHITE));
+    painter.circle_filled(tip, 2., Color32::WHITE);
+}
+
+/// What to do with the pin, near the bottom of the `map`. Returns whether to add a place there,
+/// once that is decided. Escape is a no.
+fn add_here(ui: &Ui, map: Rect) -> Option<bool> {
+    let mut answer = None;
+
+    Window::new("Add here")
+        .collapsible(false)
+        .resizable(false)
+        .title_bar(false)
+        .pivot(Align2::CENTER_BOTTOM)
+        // Above the buttons in the corner, which a narrow map would put under it.
+        .fixed_pos(map.center_bottom() - vec2(0., 64.))
+        .show(ui.ctx(), |ui| {
+            ui.label("Move the map to put the pin on the place");
+            ui.add_space(4.);
+            ui.horizontal(|ui| {
+                if ui.button(RichText::new("Add here").strong()).clicked() {
+                    answer = Some(true);
+                }
+                if ui.button("Cancel").clicked() {
+                    answer = Some(false);
+                }
+            });
+        });
+
+    if ui.input(|input| input.key_pressed(Key::Escape)) {
+        answer = Some(false);
+    }
+    answer
 }
 
 /// Size of a basemap's preview in the picker.
@@ -647,5 +723,47 @@ mod tests {
 
         assert_eq!(fixture.saved(), ["Śnieżka"]);
         assert_eq!(fixture.wanderers.selected, None);
+    }
+
+    #[test]
+    fn starting_to_add_closes_the_open_place_and_keeps_its_changes() {
+        let rynek = rynek();
+        let mut fixture = Fixture::new("start-adding", &[&rynek]);
+
+        fixture.wanderers.open(rynek.id);
+        fixture.rename("Rynek Główny");
+        fixture.wanderers.start_adding();
+
+        assert!(fixture.wanderers.adding);
+        assert_eq!(fixture.saved(), ["Rynek Główny"]);
+        assert!(fixture.wanderers.editing.is_none());
+        assert_eq!(fixture.wanderers.selected, None);
+    }
+
+    #[test]
+    fn adding_opens_a_new_place_where_the_pin_is() {
+        let mut fixture = Fixture::new("add-at", &[]);
+        let position = lon_lat(17.0, 51.0);
+
+        fixture.wanderers.start_adding();
+        fixture.wanderers.add_at(position);
+
+        assert!(!fixture.wanderers.adding);
+        let editing = fixture.wanderers.editing.as_ref().unwrap();
+        assert!(editing.new);
+        assert_eq!(editing.place.position, position);
+        assert!(!fixture.path.exists());
+    }
+
+    #[test]
+    fn opening_a_place_stops_adding() {
+        let rynek = rynek();
+        let mut fixture = Fixture::new("stop-adding", &[&rynek]);
+
+        fixture.wanderers.start_adding();
+        fixture.wanderers.open(rynek.id);
+
+        assert!(!fixture.wanderers.adding);
+        assert_eq!(fixture.edited_name(), Some("Rynek"));
     }
 }
