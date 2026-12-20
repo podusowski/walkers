@@ -4,6 +4,7 @@ use egui::{
     Align2, DragPanButtons, Image, Key, PointerButton, RichText, ScrollArea, Sense, Stroke,
     StrokeKind, Ui, Window, vec2,
 };
+use uuid::Uuid;
 use walkers::{Map, MapMemory, Position, lon_lat, sources};
 
 use crate::{
@@ -17,16 +18,40 @@ fn home() -> Position {
     lon_lat(17.032094, 51.110090)
 }
 
-/// A place clicked on the map, waiting to be named and added to the journal.
-struct NewPlace {
+/// A place being named: a new one clicked on the map, or one of the journal's clicked to change
+/// it.
+struct Naming {
+    /// Of the journal's place. `None` for a new one.
+    id: Option<Uuid>,
     position: Position,
     name: String,
     asked_for_focus: bool,
 }
 
+impl Naming {
+    fn new(position: Position) -> Self {
+        Self {
+            id: None,
+            position,
+            name: String::new(),
+            asked_for_focus: false,
+        }
+    }
+
+    fn of(place: &Place) -> Self {
+        Self {
+            id: Some(place.id),
+            position: place.position,
+            name: place.name.to_owned(),
+            asked_for_focus: false,
+        }
+    }
+}
+
 enum Outcome {
     StillTyping,
-    Add,
+    Save,
+    Remove,
     Cancel,
 }
 
@@ -34,7 +59,7 @@ pub struct Wanderers {
     basemaps: Basemaps,
     map_memory: MapMemory,
     journal: Result<Journal, journal::Error>,
-    new_place: Option<NewPlace>,
+    naming: Option<Naming>,
 
     /// The journal's places and the new one, as every basemap draws them.
     places: Places,
@@ -50,7 +75,7 @@ impl Wanderers {
             basemaps: basemaps(egui_ctx, places.clone()),
             map_memory: MapMemory::default(),
             journal: Journal::load(journal),
-            new_place: None,
+            naming: None,
             places,
             problem: None,
         };
@@ -58,27 +83,67 @@ impl Wanderers {
         wanderers
     }
 
-    /// Hand the places over to be drawn, after any change to them or to the new one.
-    fn show_places(&self) {
-        let places = self
-            .journal
+    fn journal_places(&self) -> &[Place] {
+        self.journal
             .as_ref()
-            .map_or(&[][..], |journal| &journal.places);
-        let pending = self.new_place.as_ref().map(|new_place| new_place.position);
-        self.places.show(places, pending);
+            .map_or(&[][..], |journal| &journal.places)
     }
 
-    /// Every addition is written out right away, so that there is no unsaved journal to lose.
-    fn add(&mut self, new_place: NewPlace) {
+    /// Hand the places over to be drawn, after any change to them or to the new one.
+    fn show_places(&self) {
+        let pending = self
+            .naming
+            .as_ref()
+            .filter(|naming| naming.id.is_none())
+            .map(|naming| naming.position);
+        self.places.show(self.journal_places(), pending);
+    }
+
+    /// A click on one of the journal's places opens it. A click anywhere else starts a new
+    /// place there, or moves the new one being named.
+    fn clicked(&mut self, position: Position) {
+        let zoom = self.map_memory.zoom();
+        let id = self
+            .basemaps
+            .selected_mut()
+            .and_then(|basemap| self.places.at(basemap, position, zoom));
+        let opened = id.and_then(|id| {
+            let place = self.journal_places().iter().find(|place| place.id == id)?;
+            Some(Naming::of(place))
+        });
+
+        match (opened, &mut self.naming) {
+            (Some(opened), _) => self.naming = Some(opened),
+            (None, Some(naming)) if naming.id.is_none() => naming.position = position,
+            (None, _) => self.naming = Some(Naming::new(position)),
+        }
+    }
+
+    /// Every change is written out right away, so that there is no unsaved journal to lose.
+    fn change(&mut self, change: impl FnOnce(&mut Vec<Place>)) {
         let Ok(journal) = &mut self.journal else {
             return;
         };
 
-        journal
-            .places
-            .push(Place::new(new_place.position, new_place.name));
-
+        change(&mut journal.places);
         self.problem = journal.save().err().map(|error| error.to_string());
+    }
+
+    fn save(&mut self, naming: Naming) {
+        match naming.id {
+            None => self.change(|places| places.push(Place::new(naming.position, naming.name))),
+            Some(id) => self.change(|places| {
+                if let Some(place) = places.iter_mut().find(|place| place.id == id) {
+                    place.name = naming.name;
+                }
+            }),
+        }
+    }
+
+    fn remove(&mut self, naming: Naming) {
+        if let Some(id) = naming.id {
+            self.change(|places| places.retain(|place| place.id != id));
+        }
     }
 }
 
@@ -103,27 +168,22 @@ impl eframe::App for Wanderers {
             })
             .inner;
 
-        let mut changed = clicked_at.is_some();
+        let mut changed = false;
 
-        // Clicking again moves the place being named, rather than starting over.
         if let Some(position) = clicked_at {
-            match &mut self.new_place {
-                Some(new_place) => new_place.position = position,
-                None => {
-                    self.new_place = Some(NewPlace {
-                        position,
-                        name: String::new(),
-                        asked_for_focus: false,
-                    })
-                }
-            }
+            self.clicked(position);
+            changed = true;
         }
 
-        if let Some(mut new_place) = self.new_place.take() {
-            match ask_for_name(ui, &mut new_place) {
-                Outcome::StillTyping => self.new_place = Some(new_place),
-                Outcome::Add => {
-                    self.add(new_place);
+        if let Some(mut naming) = self.naming.take() {
+            match ask_for_name(ui, &mut naming) {
+                Outcome::StillTyping => self.naming = Some(naming),
+                Outcome::Save => {
+                    self.save(naming);
+                    changed = true;
+                }
+                Outcome::Remove => {
+                    self.remove(naming);
                     changed = true;
                 }
                 Outcome::Cancel => changed = true,
@@ -149,11 +209,11 @@ impl eframe::App for Wanderers {
     }
 }
 
-/// Asks for the name of a place just clicked on the map.
-fn ask_for_name(ui: &Ui, new_place: &mut NewPlace) -> Outcome {
+/// Asks for the name of a place: a new one, or one of the journal's, which can also be removed.
+fn ask_for_name(ui: &Ui, naming: &mut Naming) -> Outcome {
     let mut outcome = Outcome::StillTyping;
 
-    Window::new("New place")
+    Window::new("Place")
         .collapsible(false)
         .resizable(false)
         .title_bar(false)
@@ -161,24 +221,29 @@ fn ask_for_name(ui: &Ui, new_place: &mut NewPlace) -> Outcome {
         .show(ui.ctx(), |ui| {
             ui.label(format!(
                 "{:.04} {:.04}",
-                new_place.position.x(),
-                new_place.position.y()
+                naming.position.x(),
+                naming.position.y()
             ));
 
-            let name = ui.text_edit_singleline(&mut new_place.name);
+            let name = ui.text_edit_singleline(&mut naming.name);
 
-            if !new_place.asked_for_focus {
-                new_place.asked_for_focus = true;
+            if !naming.asked_for_focus {
+                naming.asked_for_focus = true;
                 name.request_focus();
             }
 
             if name.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) {
-                outcome = Outcome::Add;
+                outcome = Outcome::Save;
             }
 
             ui.horizontal(|ui| {
-                if ui.button("Add").clicked() {
-                    outcome = Outcome::Add;
+                let save = if naming.id.is_some() { "Rename" } else { "Add" };
+                if ui.button(save).clicked() {
+                    outcome = Outcome::Save;
+                }
+
+                if naming.id.is_some() && ui.button("Remove").clicked() {
+                    outcome = Outcome::Remove;
                 }
 
                 if ui.button("Cancel").clicked() || ui.input(|input| input.key_pressed(Key::Escape))

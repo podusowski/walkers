@@ -1,5 +1,6 @@
 //! The journal's places, as map data which every basemap's style draws over the map.
 
+use uuid::Uuid;
 use walkers::{
     Feature, FeatureLayer, Filter, Float, IconShape, Layout, MemorySource, Paint, Position, Style,
     StyleLayer, StyledSources, json,
@@ -42,6 +43,16 @@ impl Places {
             .collect();
 
         self.source.set(vec![FeatureLayer::new(PLACES, features)]);
+    }
+
+    /// Id of the topmost place which `basemap` draws at `position`, with the map at `zoom`. The
+    /// place being named has none.
+    pub fn at(&self, basemap: &mut StyledSources, position: Position, zoom: f64) -> Option<Uuid> {
+        basemap
+            .features_at(position, zoom)
+            .into_iter()
+            .filter(|found| found.source == PLACES)
+            .find_map(|found| Uuid::parse_str(found.feature.properties.get("id")?.as_str()?).ok())
     }
 
     /// `style`, with the places drawn over everything it draws. Its own sources are yet to be
@@ -178,6 +189,39 @@ mod tests {
         places.show(&[], None);
 
         assert!(shown(&places).is_empty());
+    }
+
+    /// Places drawn over nothing.
+    fn drawn(places: &Places) -> StyledSources {
+        places.over(Style::default(), &egui::Context::default())
+    }
+
+    #[test]
+    fn a_place_is_found_where_it_is_drawn() {
+        let places = Places::default();
+        let rynek = Place::new(lon_lat(17.0321, 51.1101), "Rynek");
+        places.show(std::slice::from_ref(&rynek), None);
+
+        assert_eq!(
+            places.at(&mut drawn(&places), rynek.position, 16.0),
+            Some(rynek.id)
+        );
+        assert_eq!(
+            places.at(&mut drawn(&places), lon_lat(17.0, 51.0), 16.0),
+            None
+        );
+    }
+
+    /// Clicking it again moves it, rather than picking it.
+    #[test]
+    fn the_place_being_named_is_not_found() {
+        let places = Places::default();
+        places.show(&[], Some(lon_lat(17.0321, 51.1101)));
+
+        assert_eq!(
+            places.at(&mut drawn(&places), lon_lat(17.0321, 51.1101), 16.0),
+            None
+        );
     }
 
     /// Every basemap draws the places from the same features.
