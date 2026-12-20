@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 
 use egui::{
-    Align2, Button, DragPanButtons, Id, Image, Key, PointerButton, RichText, ScrollArea, Sense,
-    Stroke, StrokeKind, Ui, Window, vec2,
+    Align2, Button, DragPanButtons, Id, Image, Key, Order, PointerButton, RichText, ScrollArea,
+    Sense, Stroke, StrokeKind, Ui, Window, vec2,
 };
 use egui_extras::DatePickerButton;
 use jiff::civil::Date;
@@ -71,6 +71,10 @@ enum Outcome {
 
 pub struct Wanderers {
     basemaps: Basemaps,
+
+    /// The window to choose the basemap in is open.
+    choosing_basemap: bool,
+
     map_memory: MapMemory,
     journal: Result<Journal, journal::Error>,
     editing: Option<Editing>,
@@ -89,6 +93,7 @@ impl Wanderers {
         let places = Places::default();
         let wanderers = Self {
             basemaps: basemaps(egui_ctx.clone(), places.clone()),
+            choosing_basemap: false,
             map_memory: MapMemory::default(),
             journal: Journal::load(journal),
             editing: None,
@@ -220,8 +225,10 @@ impl eframe::App for Wanderers {
             ui.ctx().request_repaint();
         }
 
-        basemap(ui, &mut self.basemaps, &self.map_memory);
-        zoom(ui, &mut self.map_memory);
+        if self.choosing_basemap {
+            self.choosing_basemap = choose_basemap(ui, &mut self.basemaps, &self.map_memory);
+        }
+        controls(ui, &mut self.map_memory, &mut self.choosing_basemap);
         go_home(ui, &mut self.map_memory);
         acknowledge(ui, self.basemaps.attributions());
 
@@ -356,56 +363,45 @@ fn choose_photos(ui: &Ui, editing: &mut Editing, journal: &Journal, thumbnails: 
 /// Size of a basemap's preview in the picker.
 const PREVIEW: egui::Vec2 = vec2(200., 120.);
 
-/// Lets one swap the map the places are drawn on, picking from previews of each, showing the same
-/// place as the map.
-fn basemap(ui: &Ui, basemaps: &mut Basemaps, map_memory: &MapMemory) {
+/// How many previews the picker has in a row.
+const COLUMNS: usize = 3;
+
+/// How tall the picker's previews get, before they scroll. Part of a third row shows, to hint
+/// that there are more.
+const PREVIEWS_HEIGHT: f32 = 380.;
+
+/// The window to swap the map the places are drawn on, picking from previews of each, showing the
+/// same place as the map. Returns whether it stays open.
+fn choose_basemap(ui: &Ui, basemaps: &mut Basemaps, map_memory: &MapMemory) -> bool {
+    let mut open = true;
     let mut chosen = None;
 
-    Window::new("Basemap")
+    Window::new("Map style")
+        .open(&mut open)
+        .collapsible(false)
         .resizable(false)
-        .default_width(PREVIEW.x)
-        .anchor(Align2::RIGHT_TOP, [-10., 10.])
+        .anchor(Align2::CENTER_CENTER, [0., 0.])
+        // Above the place's window, however much that one gets clicked.
+        .order(Order::Foreground)
         .show(ui.ctx(), |ui| {
             ScrollArea::vertical()
-                .min_scrolled_height(ui.ctx().content_rect().height() - 100.)
+                .max_height(PREVIEWS_HEIGHT)
                 .show(ui, |ui| {
-                    for index in 0..basemaps.len() {
-                        ui.label(basemaps.name(index));
+                    let indices: Vec<usize> = (0..basemaps.len()).collect();
+                    for row in indices.chunks(COLUMNS) {
+                        ui.horizontal(|ui| {
+                            for &index in row {
+                                ui.vertical(|ui| {
+                                    ui.set_width(PREVIEW.x);
+                                    if preview(ui, basemaps, index, map_memory) {
+                                        chosen = Some(index);
+                                    }
+                                });
+                            }
+                        });
 
-                        // Built only once scrolled into view, so that the others do not start
-                        // loading tiles nobody looks at.
-                        let (rect, _) = ui.allocate_exact_size(PREVIEW, Sense::hover());
-                        if !ui.is_rect_visible(rect) {
-                            continue;
-                        }
-
-                        let selected = index == basemaps.selected();
-                        let Some(basemap) = basemaps.get_mut(index) else {
-                            continue;
-                        };
-
-                        // A copy, so that the preview follows the map, but cannot move it.
-                        let mut memory = map_memory.clone();
-                        let preview = Map::new(None, &mut memory, home())
-                            .with_layer(basemap, 1.0)
-                            .zoom_gesture(false)
-                            .panning(false)
-                            .double_click_to_zoom(false)
-                            .double_click_to_zoom_out(false)
-                            .drag_pan_buttons(DragPanButtons::empty());
-
-                        if ui.put(rect, preview).clicked() {
-                            chosen = Some(index);
-                        }
-
-                        if selected {
-                            ui.painter().rect_stroke(
-                                rect,
-                                0.,
-                                Stroke::new(2., ui.visuals().selection.stroke.color),
-                                StrokeKind::Outside,
-                            );
-                        }
+                        // Sets a preview apart from the name of the one below it.
+                        ui.add_space(6.);
                     }
                 });
         });
@@ -413,17 +409,65 @@ fn basemap(ui: &Ui, basemaps: &mut Basemaps, map_memory: &MapMemory) {
     if let Some(index) = chosen {
         basemaps.select(index);
     }
+
+    open
 }
 
-/// Buttons to zoom in and out, for when there is no scroll wheel around.
-fn zoom(ui: &Ui, map_memory: &mut MapMemory) {
-    Window::new("Zoom")
+/// The basemap's name, and the same place as the map drawn on it. Returns whether it was clicked.
+fn preview(ui: &mut Ui, basemaps: &mut Basemaps, index: usize, map_memory: &MapMemory) -> bool {
+    ui.add(egui::Label::new(basemaps.name(index)).truncate());
+
+    // Built only once scrolled into view, so that the others do not start loading tiles nobody
+    // looks at.
+    let (rect, _) = ui.allocate_exact_size(PREVIEW, Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return false;
+    }
+
+    let selected = index == basemaps.selected();
+    let Some(basemap) = basemaps.get_mut(index) else {
+        return false;
+    };
+
+    // A copy, so that the preview follows the map, but cannot move it.
+    let mut memory = map_memory.clone();
+    let preview = Map::new(None, &mut memory, home())
+        .with_layer(basemap, 1.0)
+        .zoom_gesture(false)
+        .panning(false)
+        .double_click_to_zoom(false)
+        .double_click_to_zoom_out(false)
+        .drag_pan_buttons(DragPanButtons::empty());
+
+    let clicked = ui.put(rect, preview).clicked();
+
+    if selected {
+        ui.painter().rect_stroke(
+            rect,
+            0.,
+            Stroke::new(2., ui.visuals().selection.stroke.color),
+            StrokeKind::Outside,
+        );
+    }
+
+    clicked
+}
+
+/// Buttons to choose the basemap, and to zoom in and out.
+fn controls(ui: &Ui, map_memory: &mut MapMemory, choosing_basemap: &mut bool) {
+    Window::new("Map controls")
         .collapsible(false)
         .resizable(false)
         .title_bar(false)
         .anchor(Align2::LEFT_BOTTOM, [10., -10.])
         .show(ui.ctx(), |ui| {
             ui.horizontal(|ui| {
+                let basemaps =
+                    Button::new(RichText::new("🗺").heading()).selected(*choosing_basemap);
+                if ui.add(basemaps).clicked() {
+                    *choosing_basemap = !*choosing_basemap;
+                }
+
                 if ui.button(RichText::new("➕").heading()).clicked() {
                     let _ = map_memory.zoom_in();
                 }
