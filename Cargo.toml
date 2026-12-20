@@ -26,7 +26,7 @@ walkers = { path = "walkers", version = "0.68.0" }
 walkers_extras = { path = "walkers_extras", version = "0.68.0" }
 
 android_logger = "0.15.1"
-approx = "0.5.1"
+approx = "0.7.0"
 bytemuck = { version = "1.25", features = ["derive"] }
 bytes = "1.12"
 color = { version = "0.3.3", features = ["serde"] }
