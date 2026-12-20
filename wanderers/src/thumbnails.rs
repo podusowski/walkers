@@ -10,17 +10,20 @@ use egui::{
 };
 use image::{DynamicImage, ImageDecoder as _, ImageReader};
 
-/// Longest side of a thumbnail, in pixels.
-const SIZE: u32 = 256;
+/// Longest side of a photo made for a tile, in pixels.
+pub const SMALL: u32 = 256;
+
+/// Longest side of a photo made to be looked at, in pixels.
+pub const LARGE: u32 = 1600;
 
 /// Side of the square a photo is shown in, in points.
 pub const TILE: f32 = 112.;
 
-/// Thumbnails of photos, made one at a time on a thread of their own, and kept for as long as the
-/// app runs.
+/// Smaller copies of photos, made one at a time on a thread of their own, and kept for as long as
+/// the app runs.
 pub struct Thumbnails {
-    made: Arc<Mutex<HashMap<PathBuf, Thumbnail>>>,
-    wanted: mpsc::Sender<PathBuf>,
+    made: Arc<Mutex<HashMap<(PathBuf, u32), Thumbnail>>>,
+    wanted: mpsc::Sender<(PathBuf, u32)>,
 }
 
 #[derive(Clone)]
@@ -35,16 +38,16 @@ pub enum Thumbnail {
 impl Thumbnails {
     pub fn new(egui_ctx: egui::Context) -> Self {
         let made = Arc::new(Mutex::new(HashMap::new()));
-        let (wanted, requests) = mpsc::channel::<PathBuf>();
+        let (wanted, requests) = mpsc::channel::<(PathBuf, u32)>();
 
         // Ends once the sender is dropped, along with the thumbnails.
         std::thread::spawn({
             let made = made.clone();
             move || {
-                for path in requests {
-                    let one = match thumbnail(&path) {
+                for (path, longest) in requests {
+                    let one = match thumbnail(&path, longest) {
                         Ok(image) => Thumbnail::Made(egui_ctx.load_texture(
-                            path.to_string_lossy(),
+                            format!("{}@{longest}", path.to_string_lossy()),
                             image,
                             TextureOptions::LINEAR,
                         )),
@@ -52,7 +55,7 @@ impl Thumbnails {
                     };
                     made.lock()
                         .unwrap_or_else(PoisonError::into_inner)
-                        .insert(path, one);
+                        .insert((path, longest), one);
                     egui_ctx.request_repaint();
                 }
             }
@@ -61,15 +64,17 @@ impl Thumbnails {
         Self { made, wanted }
     }
 
-    /// Of the photo at `path`. One not asked for before starts being made.
-    pub fn get(&self, path: &Path) -> Thumbnail {
+    /// Of the photo at `path`, no bigger than `longest` pixels on either side. One not asked for
+    /// before starts being made.
+    pub fn get(&self, path: &Path, longest: u32) -> Thumbnail {
+        let key = (path.to_owned(), longest);
         let mut made = self.made.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(thumbnail) = made.get(path) {
+        if let Some(thumbnail) = made.get(&key) {
             return thumbnail.clone();
         }
 
-        made.insert(path.to_owned(), Thumbnail::Making);
-        let _ = self.wanted.send(path.to_owned());
+        made.insert(key.clone(), Thumbnail::Making);
+        let _ = self.wanted.send(key);
         Thumbnail::Making
     }
 }
@@ -93,23 +98,8 @@ pub fn tile(
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let mut hover = name.into_owned();
 
-    match thumbnails.get(path) {
-        Thumbnail::Made(texture) => {
-            let size = texture.resolution_vec2();
-            let scale = (rect.width() / size.x).min(rect.height() / size.y);
-            Image::new(&texture).paint_at(ui, Rect::from_center_size(rect.center(), size * scale));
-        }
-        Thumbnail::Making => Spinner::new().paint_at(ui, rect.shrink(side / 3.)),
-        Thumbnail::Failed(error) => {
-            hover = format!("{hover}\n{error}");
-            ui.painter().text(
-                rect.center(),
-                Align2::CENTER_CENTER,
-                "⚠",
-                FontId::proportional(side / 4.),
-                ui.visuals().warn_fg_color,
-            );
-        }
+    if let Some(error) = paint(ui, thumbnails.get(path, SMALL), rect) {
+        hover = format!("{hover}\n{error}");
     }
 
     if chosen {
@@ -121,9 +111,44 @@ pub fn tile(
     response.on_hover_text(hover)
 }
 
-/// The photo at `path`, turned the way the camera was held, and made no bigger than [`SIZE`] on
-/// either side.
-fn thumbnail(path: &Path) -> Result<ColorImage, image::ImageError> {
+/// The photo at `path` as big as fits in `rect`, keeping its shape. Returns why it cannot be shown,
+/// if it cannot.
+pub fn large(ui: &mut Ui, thumbnails: &Thumbnails, path: &Path, rect: Rect) -> Option<String> {
+    paint(ui, thumbnails.get(path, LARGE), rect)
+}
+
+/// `thumbnail` fit in `rect`, or a sign that it is still being made or cannot be. Returns why it
+/// cannot be, if it cannot.
+fn paint(ui: &Ui, thumbnail: Thumbnail, rect: Rect) -> Option<String> {
+    let side = rect.width().min(rect.height());
+    match thumbnail {
+        Thumbnail::Made(texture) => {
+            let size = texture.resolution_vec2();
+            let scale = (rect.width() / size.x).min(rect.height() / size.y);
+            Image::new(&texture).paint_at(ui, Rect::from_center_size(rect.center(), size * scale));
+            None
+        }
+        Thumbnail::Making => {
+            let spinner = Vec2::splat((side / 3.).min(48.));
+            Spinner::new().paint_at(ui, Rect::from_center_size(rect.center(), spinner));
+            None
+        }
+        Thumbnail::Failed(error) => {
+            ui.painter().text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                "⚠",
+                FontId::proportional((side / 4.).min(48.)),
+                ui.visuals().warn_fg_color,
+            );
+            Some(error)
+        }
+    }
+}
+
+/// The photo at `path`, turned the way the camera was held, and made no bigger than `longest`
+/// pixels on either side.
+fn thumbnail(path: &Path, longest: u32) -> Result<ColorImage, image::ImageError> {
     let mut decoder = ImageReader::open(path)?
         .with_guessed_format()?
         .into_decoder()?;
@@ -131,8 +156,8 @@ fn thumbnail(path: &Path) -> Result<ColorImage, image::ImageError> {
     let mut image = DynamicImage::from_decoder(decoder)?;
     image.apply_orientation(orientation);
 
-    if image.width() > SIZE || image.height() > SIZE {
-        image = image.thumbnail(SIZE, SIZE);
+    if image.width() > longest || image.height() > longest {
+        image = image.thumbnail(longest, longest);
     }
 
     let image = image.to_rgba8();
@@ -157,8 +182,8 @@ mod tests {
     fn a_photo_is_made_small_keeping_its_shape() {
         let path = photo("wide.png", 1200, 600);
 
-        let thumbnail = thumbnail(&path).unwrap();
-        assert_eq!(thumbnail.resolution(), [SIZE as usize, SIZE as usize / 2]);
+        let thumbnail = thumbnail(&path, SMALL).unwrap();
+        assert_eq!(thumbnail.resolution(), [SMALL as usize, SMALL as usize / 2]);
 
         let _ = std::fs::remove_file(path);
     }
@@ -167,13 +192,13 @@ mod tests {
     fn a_small_photo_is_not_made_bigger() {
         let path = photo("small.png", 40, 30);
 
-        assert_eq!(thumbnail(&path).unwrap().resolution(), [40, 30]);
+        assert_eq!(thumbnail(&path, SMALL).unwrap().resolution(), [40, 30]);
 
         let _ = std::fs::remove_file(path);
     }
 
     #[test]
     fn a_missing_photo_is_an_error() {
-        assert!(thumbnail(std::path::Path::new("there/is/no/such/photo.jpg")).is_err());
+        assert!(thumbnail(std::path::Path::new("there/is/no/such/photo.jpg"), SMALL).is_err());
     }
 }

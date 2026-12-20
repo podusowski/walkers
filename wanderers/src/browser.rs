@@ -3,7 +3,7 @@
 use std::io;
 use std::path::Path;
 
-use egui::{Align2, ScrollArea, Ui, Window, vec2};
+use egui::{Align2, Order, ScrollArea, Ui, Window, vec2};
 
 use crate::journal::Journal;
 use crate::thumbnails::{TILE, Thumbnails, tile};
@@ -94,12 +94,14 @@ impl Browser {
         let mut go_to = None;
         let mut toggled = None;
 
-        // Above the place window, until moved.
+        // Near the top of the place's window, until moved.
         let top = ctx.content_rect().center_top() + vec2(0., 50.);
 
         Window::new("Photos")
             .open(&mut open)
             .default_size([640., 420.])
+            // Over the place's window, as it opens after it.
+            .order(Order::Foreground)
             .pivot(Align2::CENTER_TOP)
             .default_pos(top)
             .show(ctx, |ui| {
