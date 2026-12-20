@@ -110,7 +110,7 @@ impl Styling {
             }
         }
 
-        self.best_available(key(tile_id), tile_id)
+        self.best_available(&key(tile_id))
     }
 
     /// How many tiles are being styled right now.
@@ -118,12 +118,12 @@ impl Styling {
         self.styled.in_progress()
     }
 
-    /// That tile, `key` is of, if it is cached, otherwise the part of the nearest zoomed-out one
+    /// The tile `key` is of, if it is cached, otherwise the part of the nearest zoomed-out one
     /// covering the same ground. Each is preferably styled at the zoom it is drawn at, but one
     /// styled at a lower zoom stands in while it is being styled again.
-    fn best_available(&mut self, key: Key, tile_id: TileId) -> Option<TilePiece> {
-        for tile_zoom in (0..=tile_id.zoom).rev() {
-            let (zoomed_tile_id, uv) = interpolate_from_lower_zoom(tile_id, tile_zoom);
+    fn best_available(&mut self, key: &Key) -> Option<TilePiece> {
+        for tile_zoom in (0..=key.tile_id.zoom).rev() {
+            let (zoomed_tile_id, uv) = interpolate_from_lower_zoom(key.tile_id, tile_zoom);
 
             for zoom in (tile_zoom..=key.zoom).rev() {
                 let zoomed_key = Key {
