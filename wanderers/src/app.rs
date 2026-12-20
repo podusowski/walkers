@@ -567,6 +567,7 @@ mod tests {
             wanderers.journal = Ok(Journal {
                 path: path.clone(),
                 places: places.iter().map(|&place| place.clone()).collect(),
+                home: None,
             });
             Self { wanderers, path }
         }

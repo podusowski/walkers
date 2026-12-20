@@ -393,6 +393,7 @@ mod tests {
             Journal {
                 path: self.0.join("wanderers.geojson"),
                 places: Vec::new(),
+                home: None,
             }
         }
     }

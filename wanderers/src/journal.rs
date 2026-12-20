@@ -2,7 +2,8 @@
 //!
 //! The journal is a GeoJSON `FeatureCollection` of `Point` features. Its `properties` have no
 //! schema, so the format can gain fields without migrations, and anything we do not understand
-//! survives a load-save round trip untouched. Each feature's `id` is the place's UUID.
+//! survives a load-save round trip untouched. Each feature's `id` is the place's UUID. Home, once
+//! set, is a `home` member of the collection, as `[longitude, latitude]`.
 //!
 //! The journal can live at the top of a folder of photos, which its places then refer to by their
 //! paths within it.
@@ -20,6 +21,7 @@ use walkers::{Position, lon_lat};
 const NAME: &str = "name";
 const DATE: &str = "date";
 const PHOTOS: &str = "photos";
+const HOME: &str = "home";
 
 /// Name of the journal in a folder.
 const FILE_NAME: &str = "wanderers.geojson";
@@ -137,6 +139,9 @@ impl Place {
 pub struct Journal {
     pub path: PathBuf,
     pub places: Vec<Place>,
+
+    /// Where the traveller lives, so that trips are what is away from it.
+    pub home: Option<Position>,
 }
 
 impl Journal {
@@ -144,13 +149,17 @@ impl Journal {
     pub fn load(path: impl Into<PathBuf>) -> Result<Self, Error> {
         let path = path.into();
 
-        let places = match fs::read_to_string(&path) {
-            Ok(contents) => parse(&contents)?,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+        let contents = match fs::read_to_string(&path) {
+            Ok(contents) => contents,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
             Err(error) => return Err(Error::Io(error)),
         };
 
-        Ok(Self { path, places })
+        Ok(Self {
+            places: parse(&contents)?,
+            home: home(&contents),
+            path,
+        })
     }
 
     /// The folder the journal is in, which its photos are in too.
@@ -173,7 +182,7 @@ impl Journal {
             fs::create_dir_all(directory)?;
         }
 
-        let contents = serialize(&self.places);
+        let contents = serialize(&self.places, self.home);
 
         // Renaming over the old file is atomic, so a crash mid-save leaves the previous
         // journal intact instead of a half-written one.
@@ -222,11 +231,25 @@ fn parse(contents: &str) -> Result<Vec<Place>, Error> {
     Ok(places)
 }
 
-fn serialize(places: &[Place]) -> String {
+/// The `home` member of a journal, if it has one which can be read.
+fn home(contents: &str) -> Option<Position> {
+    let json: serde_json::Value = serde_json::from_str(contents).ok()?;
+    match json.get(HOME)?.as_array()?.as_slice() {
+        [longitude, latitude] => Some(lon_lat(longitude.as_f64()?, latitude.as_f64()?)),
+        _ => None,
+    }
+}
+
+fn serialize(places: &[Place], home: Option<Position>) -> String {
+    let foreign_members = home.map(|home| {
+        let mut members = JsonObject::new();
+        members.insert(HOME.to_owned(), vec![home.x(), home.y()].into());
+        members
+    });
     let collection = FeatureCollection {
         bbox: None,
         features: places.iter().map(Place::to_feature).collect(),
-        foreign_members: None,
+        foreign_members,
     };
 
     // Pretty printed, because a journal is something one might want to read, diff or edit by
@@ -308,7 +331,7 @@ mod tests {
     #[test]
     fn places_survive_a_round_trip() {
         let places = parse(SAMPLE).unwrap();
-        assert_eq!(parse(&serialize(&places)).unwrap(), places);
+        assert_eq!(parse(&serialize(&places, None)).unwrap(), places);
     }
 
     #[test]
@@ -320,10 +343,13 @@ mod tests {
         let journal = Journal {
             path: path.to_owned(),
             places: vec![Place::new(lon_lat(17.0321, 51.1101), "Rynek")],
+            home: Some(lon_lat(17.03, 51.11)),
         };
         journal.save().unwrap();
 
-        assert_eq!(Journal::load(&path).unwrap().places, journal.places);
+        let loaded = Journal::load(&path).unwrap();
+        assert_eq!(loaded.places, journal.places);
+        assert_eq!(loaded.home, journal.home);
 
         // Saving again has to overwrite the journal, not append to it.
         journal.save().unwrap();
@@ -350,7 +376,7 @@ mod tests {
             }]
         }"#;
 
-        let saved = serialize(&parse(from_the_future).unwrap());
+        let saved = serialize(&parse(from_the_future).unwrap(), None);
         let json: serde_json::Value = serde_json::from_str(&saved).unwrap();
         let properties = &json["features"][0]["properties"];
 
@@ -411,7 +437,7 @@ mod tests {
 
     /// The place's feature, as it is saved.
     fn saved(place: &Place) -> serde_json::Value {
-        let saved = serialize(std::slice::from_ref(place));
+        let saved = serialize(std::slice::from_ref(place), None);
         let json: serde_json::Value = serde_json::from_str(&saved).unwrap();
         json["features"][0].clone()
     }
@@ -548,12 +574,28 @@ mod tests {
         let journal = Journal {
             path: PathBuf::from("/nas/photos/wanderers.geojson"),
             places: Vec::new(),
+            home: None,
         };
 
         assert_eq!(
             journal.photo("2024/IMG_1234.jpg"),
             PathBuf::from("/nas/photos/2024/IMG_1234.jpg")
         );
+    }
+
+    #[test]
+    fn home_is_read_from_the_collection() {
+        let journal = r#"{ "type": "FeatureCollection", "home": [17.03, 51.11], "features": [] }"#;
+
+        assert_eq!(home(journal), Some(lon_lat(17.03, 51.11)));
+        assert_eq!(home(SAMPLE), None);
+    }
+
+    #[test]
+    fn a_journal_without_home_is_saved_without_it() {
+        let json: serde_json::Value = serde_json::from_str(&serialize(&[], None)).unwrap();
+
+        assert!(json.get("home").is_none());
     }
 
     #[test]
