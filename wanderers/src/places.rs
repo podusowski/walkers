@@ -45,16 +45,6 @@ impl Places {
         self.source.set(vec![FeatureLayer::new(PLACES, features)]);
     }
 
-    /// Id of the topmost place which `basemap` draws at `position`, with the map at `zoom`. The
-    /// place being named has none.
-    pub fn at(&self, basemap: &mut StyledSources, position: Position, zoom: f64) -> Option<Uuid> {
-        basemap
-            .features_at(position, zoom)
-            .into_iter()
-            .filter(|found| found.source == PLACES)
-            .find_map(|found| Uuid::parse_str(found.feature.properties.get("id")?.as_str()?).ok())
-    }
-
     /// `style`, with the places drawn over everything it draws. Its own sources are yet to be
     /// added.
     pub fn over(&self, mut style: Style, egui_ctx: &egui::Context) -> StyledSources {
@@ -62,6 +52,16 @@ impl Places {
         style.icons.extend(icons());
         StyledSources::new(style, egui_ctx.to_owned()).with_source(PLACES, self.source.clone())
     }
+}
+
+/// Id of the topmost place which `basemap` draws at `position`, with the map at `zoom`. The place
+/// being named has none.
+pub fn at(basemap: &mut StyledSources, position: Position, zoom: f64) -> Option<Uuid> {
+    basemap
+        .features_at(position, zoom)
+        .into_iter()
+        .filter(|found| found.source == PLACES)
+        .find_map(|found| Uuid::parse_str(found.feature.properties.get("id")?.as_str()?).ok())
 }
 
 /// Last in the style, so that they are placed before the basemap's labels.
@@ -112,19 +112,17 @@ fn icons() -> [(String, Vec<IconShape>); 2] {
 
 /// A dot of `color`, `radius` points from where it stands, outlined in white.
 fn dot(radius: f32, color: &str) -> Vec<IconShape> {
-    let circle = |radius: f32| -> Vec<[f32; 2]> {
-        (0..=24)
-            .map(|step| {
-                let angle = step as f32 / 24.0 * std::f32::consts::TAU;
-                [radius * angle.cos(), radius * angle.sin()]
-            })
-            .collect()
-    };
+    let circle: Vec<[f32; 2]> = (0..=24)
+        .map(|step| {
+            let angle = step as f32 / 24.0 * std::f32::consts::TAU;
+            [radius * angle.cos(), radius * angle.sin()]
+        })
+        .collect();
 
     vec![
         // Twice as wide as the outline, as the dot covers half of it.
-        IconShape::line(circle(radius), "#ffffff", 3.0),
-        IconShape::fill(circle(radius), color),
+        IconShape::line(circle.clone(), "#ffffff", 3.0),
+        IconShape::fill(circle, color),
     ]
 }
 
@@ -203,13 +201,10 @@ mod tests {
         places.show(std::slice::from_ref(&rynek), None);
 
         assert_eq!(
-            places.at(&mut drawn(&places), rynek.position, 16.0),
+            at(&mut drawn(&places), rynek.position, 16.0),
             Some(rynek.id)
         );
-        assert_eq!(
-            places.at(&mut drawn(&places), lon_lat(17.0, 51.0), 16.0),
-            None
-        );
+        assert_eq!(at(&mut drawn(&places), lon_lat(17.0, 51.0), 16.0), None);
     }
 
     /// Clicking it again moves it, rather than picking it.
@@ -219,7 +214,7 @@ mod tests {
         places.show(&[], Some(lon_lat(17.0321, 51.1101)));
 
         assert_eq!(
-            places.at(&mut drawn(&places), lon_lat(17.0321, 51.1101), 16.0),
+            at(&mut drawn(&places), lon_lat(17.0321, 51.1101), 16.0),
             None
         );
     }

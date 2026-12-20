@@ -35,25 +35,26 @@ pub enum Thumbnail {
 impl Thumbnails {
     pub fn new(egui_ctx: egui::Context) -> Self {
         let made = Arc::new(Mutex::new(HashMap::new()));
-        let (wanted, wanted_by_us) = mpsc::channel::<PathBuf>();
+        let (wanted, requests) = mpsc::channel::<PathBuf>();
 
-        let made_by_us = made.clone();
         // Ends once the sender is dropped, along with the thumbnails.
-        std::thread::spawn(move || {
-            for path in wanted_by_us {
-                let made = match thumbnail(&path) {
-                    Ok(image) => Thumbnail::Made(egui_ctx.load_texture(
-                        path.to_string_lossy(),
-                        image,
-                        TextureOptions::LINEAR,
-                    )),
-                    Err(error) => Thumbnail::Failed(error.to_string()),
-                };
-                made_by_us
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .insert(path, made);
-                egui_ctx.request_repaint();
+        std::thread::spawn({
+            let made = made.clone();
+            move || {
+                for path in requests {
+                    let one = match thumbnail(&path) {
+                        Ok(image) => Thumbnail::Made(egui_ctx.load_texture(
+                            path.to_string_lossy(),
+                            image,
+                            TextureOptions::LINEAR,
+                        )),
+                        Err(error) => Thumbnail::Failed(error.to_string()),
+                    };
+                    made.lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .insert(path, one);
+                    egui_ctx.request_repaint();
+                }
             }
         });
 

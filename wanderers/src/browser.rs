@@ -20,6 +20,9 @@ struct Listing {
 
 /// The photos in the journal's folder, one of its folders at a time, of which some are chosen.
 pub struct Browser {
+    /// Name of the journal's folder, at the start of the breadcrumbs.
+    top: String,
+
     /// Path of the folder shown, within the journal's folder. Empty at its top.
     folder: String,
     listing: Result<Listing, String>,
@@ -44,7 +47,16 @@ impl Browser {
             .map(|(folder, _)| folder.to_owned())
             .unwrap_or_default();
 
+        // Resolved, as it is `.` for a journal given as a relative path.
+        let top = journal
+            .folder()
+            .canonicalize()
+            .ok()
+            .and_then(|folder| Some(folder.file_name()?.to_string_lossy().into_owned()))
+            .unwrap_or_else(|| "Photos".to_owned());
+
         let mut browser = Self {
+            top,
             folder: String::new(),
             listing: Ok(Listing::default()),
             chosen,
@@ -91,7 +103,7 @@ impl Browser {
             .pivot(Align2::CENTER_TOP)
             .default_pos(top)
             .show(ctx, |ui| {
-                go_to = self.breadcrumbs(ui, journal);
+                go_to = self.breadcrumbs(ui);
 
                 ui.horizontal(|ui| {
                     if ui.button("Done").clicked() {
@@ -150,17 +162,10 @@ impl Browser {
 
     /// The way from the top of the journal's folder to the one shown, each folder a link to it.
     /// Gives the one clicked.
-    fn breadcrumbs(&self, ui: &mut Ui, journal: &Journal) -> Option<String> {
-        let top = journal
-            .folder()
-            .canonicalize()
-            .ok()
-            .and_then(|folder| Some(folder.file_name()?.to_string_lossy().into_owned()))
-            .unwrap_or_else(|| "Photos".to_owned());
-
+    fn breadcrumbs(&self, ui: &mut Ui) -> Option<String> {
         let mut clicked = None;
         ui.horizontal_wrapped(|ui| {
-            if ui.link(top).clicked() {
+            if ui.link(&self.top).clicked() {
                 clicked = Some(String::new());
             }
 

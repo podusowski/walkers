@@ -6,14 +6,13 @@ use egui::{
 };
 use egui_extras::DatePickerButton;
 use jiff::civil::Date;
-use uuid::Uuid;
 use walkers::{Map, MapMemory, Position, lon_lat, sources};
 
 use crate::{
     basemaps::{Basemaps, basemaps},
     browser::{self, Browser},
     journal::{self, Journal, Place},
-    places::Places,
+    places::{self, Places},
     thumbnails::{Thumbnails, tile},
 };
 
@@ -29,14 +28,11 @@ fn today() -> Date {
 /// A place being named: a new one clicked on the map, or one of the journal's clicked to change
 /// it.
 struct Naming {
-    /// Of the journal's place. `None` for a new one.
-    id: Option<Uuid>,
-    position: Position,
-    name: String,
-    date: Option<Date>,
+    /// A copy, which replaces the journal's once saved.
+    place: Place,
 
-    /// Paths within the journal's folder, as the place refers to them.
-    photos: Vec<String>,
+    /// Not in the journal yet.
+    new: bool,
 
     /// Open while choosing the photos.
     browser: Option<Browser>,
@@ -46,12 +42,11 @@ struct Naming {
 impl Naming {
     /// Visited today, unless told otherwise.
     fn new(position: Position) -> Self {
+        let mut place = Place::new(position, "");
+        place.date = Some(today());
         Self {
-            id: None,
-            position,
-            name: String::new(),
-            date: Some(today()),
-            photos: Vec::new(),
+            place,
+            new: true,
             browser: None,
             asked_for_focus: false,
         }
@@ -59,11 +54,8 @@ impl Naming {
 
     fn of(place: &Place) -> Self {
         Self {
-            id: Some(place.id),
-            position: place.position,
-            name: place.name.to_owned(),
-            date: place.date,
-            photos: place.photos.clone(),
+            place: place.clone(),
+            new: false,
             browser: None,
             asked_for_focus: false,
         }
@@ -119,8 +111,8 @@ impl Wanderers {
         let pending = self
             .naming
             .as_ref()
-            .filter(|naming| naming.id.is_none())
-            .map(|naming| naming.position);
+            .filter(|naming| naming.new)
+            .map(|naming| naming.place.position);
         self.places.show(self.journal_places(), pending);
     }
 
@@ -131,7 +123,7 @@ impl Wanderers {
         let id = self
             .basemaps
             .selected_mut()
-            .and_then(|basemap| self.places.at(basemap, position, zoom));
+            .and_then(|basemap| places::at(basemap, position, zoom));
         let opened = id.and_then(|id| {
             let place = self.journal_places().iter().find(|place| place.id == id)?;
             Some(Naming::of(place))
@@ -139,7 +131,7 @@ impl Wanderers {
 
         match (opened, &mut self.naming) {
             (Some(opened), _) => self.naming = Some(opened),
-            (None, Some(naming)) if naming.id.is_none() => naming.position = position,
+            (None, Some(naming)) if naming.new => naming.place.position = position,
             (None, _) => self.naming = Some(Naming::new(position)),
         }
     }
@@ -155,27 +147,18 @@ impl Wanderers {
     }
 
     fn save(&mut self, naming: Naming) {
-        match naming.id {
-            None => self.change(|places| {
-                let mut place = Place::new(naming.position, naming.name);
-                place.date = naming.date;
-                place.photos = naming.photos;
-                places.push(place);
-            }),
-            Some(id) => self.change(|places| {
-                if let Some(place) = places.iter_mut().find(|place| place.id == id) {
-                    place.name = naming.name;
-                    place.date = naming.date;
-                    place.photos = naming.photos;
-                }
-            }),
-        }
+        let saved = naming.place;
+        self.change(
+            |places| match places.iter_mut().find(|place| place.id == saved.id) {
+                Some(place) => *place = saved,
+                None => places.push(saved),
+            },
+        );
     }
 
     fn remove(&mut self, naming: Naming) {
-        if let Some(id) = naming.id {
-            self.change(|places| places.retain(|place| place.id != id));
-        }
+        let removed = naming.place.id;
+        self.change(|places| places.retain(|place| place.id != removed));
     }
 }
 
@@ -259,11 +242,7 @@ fn ask_for_name(
     thumbnails: &Thumbnails,
 ) -> Outcome {
     let mut outcome = Outcome::StillTyping;
-    let title = if naming.id.is_some() {
-        "Place"
-    } else {
-        "New place"
-    };
+    let title = if naming.new { "New place" } else { "Place" };
 
     // Where it was before, until moved.
     let bottom = ui.ctx().content_rect().center_bottom() - vec2(0., 10.);
@@ -275,18 +254,18 @@ fn ask_for_name(
         .pivot(Align2::CENTER_BOTTOM)
         .default_pos(bottom)
         .show(ui.ctx(), |ui| {
-            match &mut naming.date {
+            match &mut naming.place.date {
                 Some(date) => {
                     ui.add(DatePickerButton::new(date));
                 }
                 None => {
                     if ui.button("Add the date of the visit").clicked() {
-                        naming.date = Some(today());
+                        naming.place.date = Some(today());
                     }
                 }
             }
 
-            let name = ui.text_edit_singleline(&mut naming.name);
+            let name = ui.text_edit_singleline(&mut naming.place.name);
 
             if !naming.asked_for_focus {
                 naming.asked_for_focus = true;
@@ -299,19 +278,19 @@ fn ask_for_name(
 
             ui.weak(format!(
                 "{:.04} {:.04}",
-                naming.position.x(),
-                naming.position.y()
+                naming.place.position.x(),
+                naming.place.position.y()
             ));
 
             photos(ui, naming, journal, thumbnails);
 
             ui.horizontal(|ui| {
-                let save = if naming.id.is_some() { "Save" } else { "Add" };
+                let save = if naming.new { "Add" } else { "Save" };
                 if ui.button(save).clicked() {
                     outcome = Outcome::Save;
                 }
 
-                if naming.id.is_some() && ui.button("Remove").clicked() {
+                if !naming.new && ui.button("Remove").clicked() {
                     outcome = Outcome::Remove;
                 }
 
@@ -332,12 +311,12 @@ const PHOTOS_WIDTH: f32 = 400.;
 fn photos(ui: &mut Ui, naming: &mut Naming, journal: &Journal, thumbnails: &Thumbnails) {
     let mut removed = None;
 
-    if !naming.photos.is_empty() {
+    if !naming.place.photos.is_empty() {
         ScrollArea::horizontal()
             .max_width(PHOTOS_WIDTH)
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    for (index, photo) in naming.photos.iter().enumerate() {
+                    for (index, photo) in naming.place.photos.iter().enumerate() {
                         tile(ui, thumbnails, &journal.photo(photo), false).context_menu(|ui| {
                             if ui.button("Remove from the place").clicked() {
                                 removed = Some(index);
@@ -349,12 +328,12 @@ fn photos(ui: &mut Ui, naming: &mut Naming, journal: &Journal, thumbnails: &Thum
     }
 
     if let Some(index) = removed {
-        naming.photos.remove(index);
+        naming.place.photos.remove(index);
     }
 
     let choose = ui.add_enabled(naming.browser.is_none(), Button::new("Choose photos…"));
     if choose.clicked() {
-        naming.browser = Some(Browser::new(journal, naming.photos.clone()));
+        naming.browser = Some(Browser::new(journal, naming.place.photos.clone()));
     }
 }
 
@@ -367,7 +346,7 @@ fn choose_photos(ui: &Ui, naming: &mut Naming, journal: &Journal, thumbnails: &T
     match browser.show(ui.ctx(), journal, thumbnails) {
         browser::Outcome::StillBrowsing => {}
         browser::Outcome::Done(chosen) => {
-            naming.photos = chosen;
+            naming.place.photos = chosen;
             naming.browser = None;
         }
         browser::Outcome::Cancel => naming.browser = None,
