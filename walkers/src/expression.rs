@@ -59,6 +59,14 @@ impl Context {
         }
     }
 
+    pub(crate) fn zoom(&self) -> u8 {
+        self.zoom
+    }
+
+    pub(crate) fn properties(&self) -> &HashMap<String, Value> {
+        &self.properties
+    }
+
     /// Evaluate a style expression.
     /// <https://maplibre.org/maplibre-style-spec/expressions/>
     pub fn evaluate(&self, value: &Value) -> Result<Value, Error> {
