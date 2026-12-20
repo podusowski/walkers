@@ -1,15 +1,21 @@
 mod app;
 mod basemaps;
+mod browser;
+mod editor;
 mod journal;
+mod panel;
+mod places;
 mod style;
+mod thumbnails;
 
 use app::Wanderers;
 
 fn main() -> Result<(), eframe::Error> {
     env_logger::init();
 
+    // Such as the top of a folder of photos.
     let path = match std::env::args_os().nth(1).map(Into::into) {
-        Some(path) => path,
+        Some(path) => journal::in_folder(path),
         None => match journal::default_path() {
             Some(path) => path,
             None => {

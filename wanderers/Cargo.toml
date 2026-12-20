@@ -10,7 +10,11 @@ walkers = { workspace = true, features = ["mvt", "pmtiles"] }
 walkers_extras.workspace = true
 eframe.workspace = true
 egui.workspace = true
+egui_extras = { workspace = true, features = ["datepicker"] }
 env_logger.workspace = true
 geojson.workspace = true
+image = { workspace = true, features = ["jpeg", "png", "webp"] }
+jiff.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+uuid = { workspace = true, features = ["v4"] }
