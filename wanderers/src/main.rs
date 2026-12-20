@@ -5,6 +5,7 @@ mod editor;
 mod journal;
 mod panel;
 mod places;
+mod scan;
 mod style;
 mod thumbnails;
 

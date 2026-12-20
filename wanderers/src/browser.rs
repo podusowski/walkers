@@ -356,7 +356,7 @@ fn list(folder: &Path) -> io::Result<Listing> {
     Ok(listing)
 }
 
-fn is_photo(name: &str) -> bool {
+pub fn is_photo(name: &str) -> bool {
     Path::new(name)
         .extension()
         .and_then(|extension| extension.to_str())

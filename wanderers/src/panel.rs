@@ -8,6 +8,7 @@ use jiff::civil::Date;
 use uuid::Uuid;
 
 use crate::journal::{Journal, Place};
+use crate::scan::Counts;
 use crate::thumbnails::{Thumbnails, tile};
 
 /// Side of a photo in the list, in points.
@@ -56,14 +57,16 @@ pub struct Picked {
     pub add: bool,
 }
 
-/// The journal's places, by month, and a button to add one unless `adding` already. The
-/// `selected` place stands out, and is scrolled to if `scroll_to_selected`.
+/// The journal's places, by month, a button to add one unless `adding` already, and how far
+/// reading the photos got. The `selected` place stands out, and is scrolled to if
+/// `scroll_to_selected`.
 pub fn show(
     ui: &mut Ui,
     journal: &Journal,
     selected: Option<Uuid>,
     scroll_to_selected: bool,
     adding: bool,
+    scanned: Option<Counts>,
     thumbnails: &Thumbnails,
 ) -> Picked {
     let mut picked = Picked::default();
@@ -79,6 +82,9 @@ pub fn show(
         1 => "1 place".to_owned(),
         count => format!("{count} places"),
     });
+    if let Some(scanned) = scanned {
+        scan(ui, scanned);
+    }
     ui.add_space(4.);
 
     ScrollArea::vertical().show(ui, |ui| {
@@ -107,6 +113,27 @@ pub fn show(
     });
 
     picked
+}
+
+/// How many photos were read, and how many of them tell where they were taken.
+fn scan(ui: &mut Ui, scanned: Counts) {
+    let Counts {
+        read,
+        with_position,
+        done,
+    } = scanned;
+    ui.horizontal(|ui| {
+        if done {
+            ui.weak(format!(
+                "Read {read} photos, {with_position} with a position"
+            ));
+        } else {
+            ui.spinner();
+            ui.weak(format!(
+                "Reading the photos: {read} so far, {with_position} with a position"
+            ));
+        }
+    });
 }
 
 /// One place: the day of the visit, its name and some of its photos. Clicked anywhere, it is

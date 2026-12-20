@@ -13,6 +13,7 @@ use crate::{
     journal::{self, Journal, Place},
     panel::{self, Picked},
     places::{self, Places},
+    scan::Scan,
     thumbnails::Thumbnails,
 };
 
@@ -57,6 +58,9 @@ pub struct Wanderers {
 
     thumbnails: Thumbnails,
 
+    /// When and where the photos in the journal's folder were taken.
+    scan: Option<Scan>,
+
     /// Something which went wrong after the journal was read, such as a failed save.
     problem: Option<String>,
 }
@@ -64,11 +68,16 @@ pub struct Wanderers {
 impl Wanderers {
     pub fn new(egui_ctx: egui::Context, journal: PathBuf) -> Self {
         let places = Places::default();
+        let journal = Journal::load(journal);
+        let scan = journal
+            .as_ref()
+            .ok()
+            .map(|journal| Scan::start(journal.folder().to_owned(), egui_ctx.clone()));
         let wanderers = Self {
             basemaps: basemaps(egui_ctx.clone(), places.clone()),
             choosing_basemap: false,
             map_memory: MapMemory::default(),
-            journal: Journal::load(journal),
+            journal,
             editing: None,
             adding: false,
             selected: None,
@@ -76,6 +85,7 @@ impl Wanderers {
             scroll_to_selected: false,
             places,
             thumbnails: Thumbnails::new(egui_ctx),
+            scan,
             problem: None,
         };
         wanderers.show_places();
@@ -231,6 +241,7 @@ impl Wanderers {
 
 impl eframe::App for Wanderers {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        let scanned = self.scan.as_ref().map(Scan::counts);
         let picked = Panel::left("journal")
             .default_size(PANEL_WIDTH)
             .show(ui, |ui| match &self.journal {
@@ -240,6 +251,7 @@ impl eframe::App for Wanderers {
                     self.selected,
                     self.scroll_to_selected,
                     self.adding,
+                    scanned,
                     &self.thumbnails,
                 ),
                 Err(_) => Picked::default(),
