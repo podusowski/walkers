@@ -10,7 +10,7 @@ use rstar::{
 };
 
 use crate::{
-    Canvas, Drawables, Position, Projector, Source, SourceData, Style,
+    Canvas, Drawables, Feature, Position, Projector, Source, SourceData, Style,
     expression::Context,
     geo_types::Coord,
     render,
@@ -61,28 +61,17 @@ impl Untiled {
         style: &Style,
         layers: Range<usize>,
     ) {
-        let Indexed { data, bounds } = self.indexed();
-        let SourceData::Features(feature_layers) = &**data else {
-            return;
-        };
-
         let map_rect = projector.map_rect();
         let origin = map_rect.min.to_vec2();
         let offset = grid::zoom_offset(STYLED_AS_TILE_SIZE);
         let zoom = grid::style_zoom(projector.zoom());
 
-        let needed: Vec<bool> = feature_layers
-            .iter()
-            .map(|layer| draws_from(style, layers.clone(), &layer.name))
-            .collect();
-
-        // Looked up by where they are, but drawn in their order.
-        let mut found: Vec<(usize, usize)> = bounds
-            .locate_in_envelope_intersecting(visible(projector, map_rect.expand(LABEL_MARGIN)))
-            .map(|entry| entry.data)
-            .filter(|(layer, _)| needed[*layer])
-            .collect();
-        found.sort_unstable();
+        let indexed = self.indexed();
+        let SourceData::Features(feature_layers) = &*indexed.data else {
+            return;
+        };
+        let area = visible(projector, map_rect.expand(LABEL_MARGIN));
+        let found = indexed.within(style, layers.clone(), area);
 
         let mut decoded: Vec<DecodedLayer> = feature_layers
             .iter()
@@ -125,6 +114,28 @@ impl Untiled {
         }
     }
 
+    /// Features within `area`, of the layers which `layers` of the style draw, in the order they are
+    /// drawn. Each comes with the name of its layer.
+    pub fn features_within(
+        &mut self,
+        style: &Style,
+        layers: Range<usize>,
+        area: AABB<[f64; 2]>,
+    ) -> Vec<(&str, &Feature)> {
+        let indexed = self.indexed();
+        let SourceData::Features(feature_layers) = &*indexed.data else {
+            return Vec::new();
+        };
+        indexed
+            .within(style, layers, area)
+            .into_iter()
+            .map(|(layer, feature)| {
+                let layer = &feature_layers[layer];
+                (layer.name.as_str(), &layer.features[feature])
+            })
+            .collect()
+    }
+
     /// The source's data, indexed again if it has changed.
     fn indexed(&mut self) -> &Indexed {
         let data = self.source.data();
@@ -159,6 +170,33 @@ impl Indexed {
             data,
             bounds: RTree::bulk_load(entries),
         }
+    }
+
+    /// Features within `area`, of the layers which `layers` of the style draw, in the order they
+    /// are drawn. Each is the index of its layer, and its own within that layer.
+    fn within(
+        &self,
+        style: &Style,
+        layers: Range<usize>,
+        area: AABB<[f64; 2]>,
+    ) -> Vec<(usize, usize)> {
+        let SourceData::Features(feature_layers) = &*self.data else {
+            return Vec::new();
+        };
+        let needed: Vec<bool> = feature_layers
+            .iter()
+            .map(|layer| draws_from(style, layers.clone(), &layer.name))
+            .collect();
+
+        // Looked up by where they are, but drawn in their order.
+        let mut found: Vec<(usize, usize)> = self
+            .bounds
+            .locate_in_envelope_intersecting(area)
+            .map(|entry| entry.data)
+            .filter(|(layer, _)| needed[*layer])
+            .collect();
+        found.sort_unstable();
+        found
     }
 }
 
