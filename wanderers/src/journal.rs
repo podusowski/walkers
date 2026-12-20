@@ -2,13 +2,15 @@
 //!
 //! The journal is a GeoJSON `FeatureCollection` of `Point` features. Its `properties` have no
 //! schema, so the format can gain fields without migrations, and anything we do not understand
-//! survives a load-save round trip untouched.
+//! survives a load-save round trip untouched. Each feature's `id` is the place's UUID.
 
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::PathBuf;
 
-use geojson::{Feature, FeatureCollection, GeoJson, Geometry, JsonObject};
+use geojson::{Feature, FeatureCollection, GeoJson, Geometry, JsonObject, feature::Id};
+use uuid::Uuid;
 use walkers::{Position, lon_lat};
 
 const NAME: &str = "name";
@@ -16,6 +18,8 @@ const NAME: &str = "name";
 /// A single place in the journal.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Place {
+    /// Stays the same across saves. No two places in a journal have the same one.
+    pub id: Uuid,
     pub position: Position,
     pub name: String,
 
@@ -26,6 +30,7 @@ pub struct Place {
 impl Place {
     pub fn new(position: Position, name: impl Into<String>) -> Self {
         Self {
+            id: Uuid::new_v4(),
             position,
             name: name.into(),
             unknown_properties: JsonObject::new(),
@@ -34,6 +39,11 @@ impl Place {
 
     /// Features which are not points - lines, polygons - are not places, and are skipped.
     fn from_feature(feature: Feature) -> Option<Self> {
+        let id = match &feature.id {
+            Some(Id::String(id)) => Uuid::parse_str(id).ok(),
+            _ => None,
+        };
+
         let coordinates = match feature.geometry.map(|geometry| geometry.value) {
             Some(geojson::GeometryValue::Point { coordinates }) => coordinates,
             _ => return None,
@@ -57,6 +67,8 @@ impl Place {
             .unwrap_or_default();
 
         Some(Self {
+            // Places from before ids, and ids given by other tools, get a new one.
+            id: id.unwrap_or_else(Uuid::new_v4),
             position: lon_lat(longitude, latitude),
             name,
             unknown_properties: properties,
@@ -68,6 +80,7 @@ impl Place {
         properties.insert(NAME.to_owned(), self.name.to_owned().into());
 
         Feature {
+            id: Some(Id::String(self.id.to_string())),
             geometry: Some(Geometry::new_point([self.position.x(), self.position.y()])),
             properties: Some(properties),
             ..Default::default()
@@ -137,10 +150,17 @@ fn parse(contents: &str) -> Result<Vec<Place>, Error> {
         }],
     };
 
-    Ok(features
+    let places: Vec<Place> = features
         .into_iter()
         .filter_map(Place::from_feature)
-        .collect())
+        .collect();
+
+    let mut ids = HashSet::new();
+    if let Some(place) = places.iter().find(|place| !ids.insert(place.id)) {
+        return Err(Error::RepeatedId(place.id));
+    }
+
+    Ok(places)
 }
 
 fn serialize(places: &[Place]) -> String {
@@ -170,6 +190,9 @@ pub enum Error {
 
     #[error("the journal is not valid GeoJSON: {0}")]
     Malformed(#[from] geojson::Error),
+
+    #[error("more than one place in the journal has the id {0}")]
+    RepeatedId(Uuid),
 }
 
 #[cfg(test)]
@@ -314,6 +337,63 @@ mod tests {
 
         assert_eq!(places.len(), 1);
         assert_eq!(places[0].name, "Rynek");
+    }
+
+    const ID: &str = "67e55044-10b1-426f-9247-bb680e5fe0c8";
+
+    /// The feature's `id`, as it is saved.
+    fn saved_id(place: &Place) -> serde_json::Value {
+        let saved = serialize(std::slice::from_ref(place));
+        let json: serde_json::Value = serde_json::from_str(&saved).unwrap();
+        json["features"][0]["id"].clone()
+    }
+
+    fn with_id(id: &str) -> String {
+        format!(
+            r#"{{
+                "type": "Feature",
+                "id": {id},
+                "geometry": {{ "type": "Point", "coordinates": [17.0321, 51.1101] }},
+                "properties": {{ "name": "Rynek" }}
+            }}"#
+        )
+    }
+
+    #[test]
+    fn a_place_is_saved_with_its_id() {
+        let place = Place::new(lon_lat(17.0321, 51.1101), "Rynek");
+        assert_eq!(saved_id(&place), place.id.to_string());
+    }
+
+    #[test]
+    fn the_id_of_a_place_is_read_back() {
+        let places = parse(&with_id(&format!(r#""{ID}""#))).unwrap();
+        assert_eq!(places[0].id.to_string(), ID);
+    }
+
+    #[test]
+    fn places_without_an_id_get_different_ones() {
+        let places = parse(SAMPLE).unwrap();
+        assert_ne!(places[0].id, places[1].id);
+    }
+
+    /// Journals made elsewhere can have ids of their own.
+    #[test]
+    fn an_id_which_is_not_a_uuid_is_replaced() {
+        for id in [r#""rynek""#, "7"] {
+            let place = &parse(&with_id(id)).unwrap()[0];
+            assert_eq!(saved_id(place), place.id.to_string());
+        }
+    }
+
+    /// Such as when a place was copied by hand.
+    #[test]
+    fn a_repeated_id_is_reported() {
+        let feature = with_id(&format!(r#""{ID}""#));
+        let journal =
+            format!(r#"{{ "type": "FeatureCollection", "features": [{feature}, {feature}] }}"#);
+
+        assert!(matches!(parse(&journal), Err(Error::RepeatedId(id)) if id.to_string() == ID));
     }
 
     #[test]
