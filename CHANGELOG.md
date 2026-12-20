@@ -5,10 +5,8 @@ playground and can change or break at any time without an entry here.
 
 ## Unreleased
 
-* New `StyledSources::features_at`, which gives the features the style draws at a position, with
-  the map at a zoom level, topmost first, as `FoundFeature`s. A feature is found within a few
-  points of a line or a symbol, and inside a fill. Only tiled sources are looked at, and only the
-  tiles they have ready.
+* New `StyledSources::features_at`, which gives the features the style draws at a position,
+  topmost first. Tiled sources only, for now.
 
 ## 0.68.0
 

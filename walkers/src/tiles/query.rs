@@ -105,7 +105,11 @@ fn in_source(
                     source: name.to_owned(),
                     source_layer: layer.name.clone(),
                     feature: Feature {
-                        geometry: in_lon_lat(geometry, tile_id, tile_size),
+                        geometry: in_lon_lat(
+                            &nearest_part(geometry, &probe.at),
+                            tile_id,
+                            tile_size,
+                        ),
                         properties: context.properties().clone(),
                     },
                 };
@@ -285,6 +289,31 @@ fn labelled(
         }
         _ => false,
     }
+}
+
+/// The part of a multi-geometry nearest to `point`, and any other geometry as it is. Tiles merge
+/// features with the same properties into one, such as all buildings of the same height.
+fn nearest_part(geometry: &Geometry<f32>, point: &Point<f32>) -> Geometry<f32> {
+    fn nearest<T: Clone>(parts: &[T], distance: impl Fn(&T) -> f32) -> Option<T> {
+        parts
+            .iter()
+            .min_by(|a, b| distance(a).total_cmp(&distance(b)))
+            .cloned()
+    }
+
+    let part = match geometry {
+        Geometry::MultiPoint(points) => {
+            nearest(&points.0, |part| Euclidean.distance(point, part)).map(Geometry::Point)
+        }
+        Geometry::MultiLineString(lines) => {
+            nearest(&lines.0, |part| Euclidean.distance(point, part)).map(Geometry::LineString)
+        }
+        Geometry::MultiPolygon(polygons) => {
+            nearest(&polygons.0, |part| Euclidean.distance(point, part)).map(Geometry::Polygon)
+        }
+        _ => None,
+    };
+    part.unwrap_or_else(|| geometry.clone())
 }
 
 /// `geometry`, in pixels of the tile `tile_id`, `tile_size` wide, in longitude and latitude.
@@ -800,6 +829,59 @@ mod tests {
                 }
                 .attribution()
             }
+        }
+
+        /// Of the buildings the tile merges into one feature, only the one clicked is found.
+        #[test]
+        fn only_the_part_of_a_merged_feature_under_the_position_is_found() {
+            use geo::InteriorPoint as _;
+
+            let decoded =
+                crate::tiles::mvt::decode(&Wroclaw::data(), |name| name == "building", 14, 512)
+                    .unwrap();
+            let building = decoded
+                .iter()
+                .filter(|layer| layer.name == "building")
+                .flat_map(|layer| &layer.features)
+                .find_map(|(geometry, _)| match geometry {
+                    Geometry::MultiPolygon(buildings) if buildings.0.len() > 1 => {
+                        buildings.0.first().cloned()
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            let inside = Geometry::Point(building.interior_point().unwrap());
+            let Geometry::Point(inside) = in_lon_lat(&inside, TILE, 512) else {
+                unreachable!()
+            };
+
+            let style: Style = serde_json::from_value(serde_json::json!({
+                "layers": [{
+                    "type": "fill",
+                    "source-layer": "building",
+                    "paint": { "fill-color": "#808080" }
+                }]
+            }))
+            .unwrap();
+            let mut source = Wroclaw {
+                tile_size: 512,
+                max_zoom: 14,
+            };
+            let position = Position::new(inside.x(), inside.y());
+
+            let found = in_source(&mut source, "openmaptiles", &style, &[0], position, 15.0);
+            let geometries: Vec<_> = found
+                .into_iter()
+                .map(|(_, found)| found.feature.geometry)
+                .collect();
+            // Other features, such as parts of the building of other heights, can be there too.
+            let expected = in_lon_lat(&Geometry::Polygon(building), TILE, 512);
+            assert!(geometries.contains(&expected));
+            assert!(
+                geometries
+                    .iter()
+                    .all(|geometry| matches!(geometry, Geometry::Polygon(_)))
+            );
         }
 
         #[test]

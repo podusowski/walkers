@@ -1,33 +1,79 @@
 use eframe::{App, CreationContext, Frame};
-use egui::{Align2, CollapsingHeader, Color32, Grid, PointerButton, ScrollArea, Ui, Window};
+use egui::{Align2, CollapsingHeader, Grid, PointerButton, ScrollArea, Ui, Window};
 use walkers::{
-    FoundFeature, HttpOptions, HttpSource, Map, MapMemory, Palette, Position, StyledSources,
-    Waymark, lon_lat, sources::OpenFreeMap,
+    Color, FeatureLayer, Float, FoundFeature, HttpOptions, HttpSource, Map, MapMemory,
+    MemorySource, Paint, Palette, StyleLayer, StyledSources, Waymark, json, lon_lat,
+    sources::OpenFreeMap,
 };
 
 pub struct WhatsHereMap {
     map: StyledSources,
     map_memory: MapMemory,
 
-    /// Where the map was last clicked, and what the style draws there.
-    clicked: Option<(Position, Vec<FoundFeature>)>,
+    /// The features drawn highlighted. The map draws from a clone of it.
+    highlighted: MemorySource,
+
+    /// What the style draws where the map was last clicked.
+    found: Vec<FoundFeature>,
 }
 
+// ANCHOR: new
 impl WhatsHereMap {
     pub fn new(cc: &CreationContext<'_>) -> Self {
         let ctx = &cc.egui_ctx;
-        let style = Waymark::new(Palette::light()).build();
         let tiles = HttpSource::new(OpenFreeMap, HttpOptions::default(), ctx.clone());
+        let highlighted = MemorySource::new(Vec::new());
+
+        // Under the basemap's labels, so that they stay readable.
+        let mut style = Waymark::new(Palette::light()).build();
+        let labels = style
+            .layers
+            .iter()
+            .position(|layer| matches!(layer, StyleLayer::Symbol { .. }))
+            .unwrap_or(style.layers.len());
+        style.layers.splice(labels..labels, highlight_layers());
+
         let mut map_memory = MapMemory::default();
         let _ = map_memory.set_zoom(16.0);
 
         Self {
-            map: StyledSources::new(style, ctx.clone()).with_tiled_source("openmaptiles", tiles),
+            map: StyledSources::new(style, ctx.clone())
+                .with_tiled_source("openmaptiles", tiles)
+                .with_source("highlighted", highlighted.clone()),
             map_memory,
-            clicked: None,
+            highlighted,
+            found: Vec::new(),
         }
     }
 }
+
+/// Areas filled and outlined, and lines drawn over, in see-through orange.
+fn highlight_layers() -> Vec<StyleLayer> {
+    vec![
+        StyleLayer::Fill {
+            source: Some("highlighted".into()),
+            source_layer: "".into(),
+            filter: None,
+            paint: Paint {
+                fill_color: Some(Color::from("#ff6d00")),
+                fill_opacity: Some(Float(json!(0.3))),
+                ..Default::default()
+            },
+        },
+        StyleLayer::Line {
+            source: Some("highlighted".into()),
+            source_layer: "".into(),
+            filter: None,
+            paint: Paint {
+                line_color: Some(Color::from("#ff6d00")),
+                line_opacity: Some(Float(json!(0.6))),
+                line_width: Some(Float(json!(3.0))),
+                ..Default::default()
+            },
+        },
+    ]
+}
+// ANCHOR_END: new
 
 // ANCHOR: ui
 impl App for WhatsHereMap {
@@ -42,11 +88,6 @@ impl App for WhatsHereMap {
                     ui.hyperlink_to(attribution.text, attribution.url);
                 }
 
-                if let Some((position, _)) = &self.clicked {
-                    let at = projector.project(*position).to_pos2();
-                    ui.painter().circle_filled(at, 5.0, Color32::RED);
-                }
-
                 // `changed` tells a click apart from the end of a drag.
                 if response.changed() || !response.clicked_by(PointerButton::Primary) {
                     return None;
@@ -57,16 +98,27 @@ impl App for WhatsHereMap {
             .inner;
 
         if let Some(position) = clicked_at {
-            let found = self.map.features_at(position, self.map_memory.zoom());
-            self.clicked = Some((position, found));
+            self.found = self.map.features_at(position, self.map_memory.zoom());
+            highlight(ui, &self.highlighted, &self.found);
         }
 
-        if let Some((_, found)) = &self.clicked {
-            show_found(ui, found);
+        if !self.found.is_empty() {
+            show_found(ui, &self.found);
         }
     }
 }
 // ANCHOR_END: ui
+
+// ANCHOR: highlight
+/// Highlight every feature found, or none when nothing is.
+fn highlight(ui: &Ui, source: &MemorySource, found: &[FoundFeature]) {
+    let features = found.iter().map(|found| found.feature.clone()).collect();
+    source.set(vec![FeatureLayer::new("", features)]);
+
+    // `set` does not ask for the map to be drawn again.
+    ui.ctx().request_repaint();
+}
+// ANCHOR_END: highlight
 
 /// Width of the window listing what was found.
 const WIDTH: f32 = 300.0;
@@ -79,10 +131,6 @@ fn show_found(ui: &Ui, found: &[FoundFeature]) {
         .min_width(WIDTH)
         .max_width(WIDTH)
         .show(ui.ctx(), |ui| {
-            if found.is_empty() {
-                ui.label("Nothing the style draws.");
-            }
-
             ScrollArea::vertical()
                 .max_height(400.0)
                 .auto_shrink([false, true])
