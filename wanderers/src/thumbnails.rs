@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 
 use egui::{
-    Align2, ColorImage, CornerRadius, FontId, Image, Rect, Response, Sense, Spinner, Stroke,
-    StrokeKind, TextureHandle, TextureOptions, Ui, Vec2, pos2,
+    Align2, ColorImage, CornerRadius, FontId, Image, Rect, Response, Sense, Spinner, TextureHandle,
+    TextureOptions, Ui, Vec2, pos2,
 };
 use image::{DynamicImage, ImageDecoder as _, ImageReader};
 
@@ -77,14 +77,8 @@ impl Thumbnails {
 }
 
 /// The photo at `path` fit in a square `side` points wide, or a sign that it is still being made
-/// or cannot be. A chosen one is outlined.
-pub fn tile(
-    ui: &mut Ui,
-    thumbnails: &Thumbnails,
-    path: &Path,
-    side: f32,
-    chosen: bool,
-) -> Response {
+/// or cannot be.
+pub fn tile(ui: &mut Ui, thumbnails: &Thumbnails, path: &Path, side: f32) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), Sense::click());
 
     // Made only once scrolled into view, so that a big folder does not make all of them at once.
@@ -97,12 +91,6 @@ pub fn tile(
 
     if let Some(error) = paint(ui, thumbnails.get(path, SMALL), rect) {
         hover = format!("{hover}\n{error}");
-    }
-
-    if chosen {
-        let stroke = Stroke::new(3., ui.visuals().selection.stroke.color);
-        ui.painter()
-            .rect_stroke(rect, 0., stroke, StrokeKind::Inside);
     }
 
     response.on_hover_text(hover)

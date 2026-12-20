@@ -140,7 +140,7 @@ fn entry(
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.;
                         for photo in place.photos.iter().take(PHOTOS_SHOWN) {
-                            tile(ui, thumbnails, &journal.photo(photo), PHOTO, false);
+                            tile(ui, thumbnails, &journal.photo(photo), PHOTO);
                         }
                         if place.photos.len() > PHOTOS_SHOWN {
                             ui.weak(format!("+{}", place.photos.len() - PHOTOS_SHOWN));

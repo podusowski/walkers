@@ -129,12 +129,13 @@ pub fn show(
             closed = postcard(ui, editing, journal, thumbnails)
         });
 
+    let center = window.map_or(map.center(), |window| window.response.rect.center());
+
     // Escape closes the photo browser first, while it is open.
     let escaped = editing.browser.is_none() && ctx.input(|input| input.key_pressed(Key::Escape));
-    choose_photos(ctx, editing, journal, thumbnails);
+    choose_photos(ctx, editing, journal, thumbnails, center);
 
     if editing.removing {
-        let center = window.map_or(map.center(), |window| window.response.rect.center());
         return match ask_to_remove(ctx, &editing.place.name, center) {
             Some(true) => Outcome::Remove,
             Some(false) => {
@@ -491,18 +492,20 @@ fn ask_to_remove(ctx: &egui::Context, name: &str, center: Pos2) -> Option<bool> 
     answer
 }
 
-/// The window to choose the place's photos in, while it is open.
+/// The window to choose the place's photos in, while it is open, starting in the middle of the
+/// place's window at `center`.
 fn choose_photos(
     ctx: &egui::Context,
     editing: &mut Editing,
     journal: &Journal,
     thumbnails: &Thumbnails,
+    center: Pos2,
 ) {
     let Some(browser) = &mut editing.browser else {
         return;
     };
 
-    match browser.show(ctx, journal, thumbnails) {
+    match browser.show(ctx, journal, thumbnails, center) {
         browser::Outcome::StillBrowsing => {}
         browser::Outcome::Done(chosen) => {
             editing.place.photos = chosen;

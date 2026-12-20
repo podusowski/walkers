@@ -3,13 +3,19 @@
 use std::io;
 use std::path::Path;
 
-use egui::{Align2, Key, Order, ScrollArea, Ui, Window, vec2};
+use egui::{
+    Align, Align2, Button, Color32, CornerRadius, FontId, Frame, Key, Layout, Margin, Order, Panel,
+    Pos2, Response, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2, Window, vec2,
+};
 
 use crate::journal::Journal;
-use crate::thumbnails::{Thumbnails, tile};
+use crate::thumbnails::{SMALL, Thumbnails, cover};
 
 /// Side of the square a photo is shown in, in points.
 const PHOTO: f32 = 112.;
+
+/// Rounding of a photo's corners, in points.
+const ROUNDING: u8 = 6;
 
 /// Extensions of the files shown as photos, in lower case.
 const EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "webp"];
@@ -74,6 +80,33 @@ impl Browser {
         self.folder = folder;
     }
 
+    /// Paths of the photos in the folder shown, within the journal's folder.
+    fn here(&self) -> Vec<String> {
+        let Ok(listing) = &self.listing else {
+            return Vec::new();
+        };
+        listing
+            .photos
+            .iter()
+            .map(|name| joined(&self.folder, name))
+            .collect()
+    }
+
+    /// Choose all the photos in the folder shown, in its order, or unchoose them all if they all
+    /// were chosen.
+    fn toggle_all(&mut self) {
+        let here = self.here();
+        if here.iter().all(|photo| self.chosen.contains(photo)) {
+            self.chosen.retain(|photo| !here.contains(photo));
+        } else {
+            for photo in here {
+                if !self.chosen.contains(&photo) {
+                    self.chosen.push(photo);
+                }
+            }
+        }
+    }
+
     /// Choose the photo, or unchoose it if it was chosen.
     fn toggle(&mut self, photo: String) {
         match self.chosen.iter().position(|chosen| *chosen == photo) {
@@ -84,11 +117,13 @@ impl Browser {
         }
     }
 
+    /// The window, starting with its middle at `center`.
     pub fn show(
         &mut self,
         ctx: &egui::Context,
         journal: &Journal,
         thumbnails: &Thumbnails,
+        center: Pos2,
     ) -> Outcome {
         let mut outcome = Outcome::StillBrowsing;
         let mut open = true;
@@ -96,30 +131,54 @@ impl Browser {
         // Collected while showing, and acted on after.
         let mut go_to = None;
         let mut toggled = None;
+        let mut toggled_all = false;
 
-        // Near the top of the screen, until moved.
-        let top = ctx.content_rect().center_top() + vec2(0., 50.);
-
-        Window::new("Photos")
+        Window::new("Choose photos")
             .open(&mut open)
-            .default_size([640., 420.])
+            .collapsible(false)
+            .default_size([720., 480.])
             // Over the place's window, as it opens after it.
             .order(Order::Foreground)
-            .pivot(Align2::CENTER_TOP)
-            .default_pos(top)
+            .pivot(Align2::CENTER_CENTER)
+            .default_pos(center)
             .show(ctx, |ui| {
-                go_to = self.breadcrumbs(ui);
+                let buttons = Frame::NONE.inner_margin(Margin {
+                    top: 8,
+                    ..Margin::ZERO
+                });
+                Panel::bottom("photo browser buttons")
+                    .frame(buttons)
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.weak(chosen(self.chosen.len()));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let done = Button::new(RichText::new("Done").strong())
+                                    .fill(ui.visuals().selection.bg_fill)
+                                    .min_size(vec2(80., 0.));
+                                if ui.add(done).clicked() {
+                                    outcome = Outcome::Done(self.chosen.clone());
+                                }
+                                if ui.button("Cancel").clicked() {
+                                    outcome = Outcome::Cancel;
+                                }
+                            });
+                        });
+                    });
 
                 ui.horizontal(|ui| {
-                    if ui.button("Done").clicked() {
-                        outcome = Outcome::Done(self.chosen.clone());
-                    }
-                    if ui.button("Cancel").clicked() {
-                        outcome = Outcome::Cancel;
-                    }
-                    ui.weak(format!("{} chosen", self.chosen.len()));
-                });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let here = self.here();
+                        if !here.is_empty() {
+                            let all = here.iter().all(|photo| self.chosen.contains(photo));
+                            let text = if all { "Unchoose all" } else { "Choose all" };
+                            let text = format!("{text} {}", here.len());
+                            toggled_all = ui.button(text).clicked();
+                        }
 
+                        let layout = Layout::left_to_right(Align::Center);
+                        ui.with_layout(layout, |ui| go_to = self.breadcrumbs(ui));
+                    });
+                });
                 ui.separator();
 
                 let listing = match &self.listing {
@@ -131,20 +190,29 @@ impl Browser {
                 };
 
                 ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                    if listing.folders.is_empty() && listing.photos.is_empty() {
+                        ui.weak("No photos or folders here.");
+                    }
+
                     ui.horizontal_wrapped(|ui| {
                         for name in &listing.folders {
-                            if ui.button(format!("🗀 {name}")).clicked() {
+                            let folder = Button::new(format!("🗀  {name}")).min_size(vec2(0., 30.));
+                            if ui.add(folder).clicked() {
                                 go_to = Some(joined(&self.folder, name));
                             }
                         }
                     });
+                    if !listing.folders.is_empty() {
+                        ui.add_space(8.);
+                    }
 
                     ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(8., 8.);
                         for name in &listing.photos {
                             let photo = joined(&self.folder, name);
-                            let chosen = self.chosen.contains(&photo);
-                            if tile(ui, thumbnails, &journal.photo(&photo), PHOTO, chosen).clicked()
-                            {
+                            let number = self.chosen.iter().position(|chosen| *chosen == photo);
+                            let path = journal.photo(&photo);
+                            if tile(ui, thumbnails, &path, number).clicked() {
                                 toggled = Some(photo);
                             }
                         }
@@ -157,6 +225,9 @@ impl Browser {
         }
         if let Some(photo) = toggled {
             self.toggle(photo);
+        }
+        if toggled_all {
+            self.toggle_all();
         }
 
         // Closed with the window's own button, or Escape.
@@ -186,6 +257,66 @@ impl Browser {
         });
         clicked
     }
+}
+
+/// How many photos are chosen, in words.
+fn chosen(count: usize) -> String {
+    match count {
+        0 => "No photos chosen".to_owned(),
+        1 => "1 photo chosen".to_owned(),
+        count => format!("{count} photos chosen"),
+    }
+}
+
+/// A photo cut to a square. A chosen one is outlined, with its `number` among the chosen in a
+/// corner. Pointing at one which is not chosen shows an empty circle there.
+fn tile(ui: &mut Ui, thumbnails: &Thumbnails, path: &Path, number: Option<usize>) -> Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(PHOTO), Sense::click());
+
+    // Made only once scrolled into view, so that a big folder does not make all of them at once.
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+
+    let corner_radius = CornerRadius::same(ROUNDING);
+    let error = cover(ui, thumbnails, path, SMALL, rect, corner_radius);
+
+    let selection = ui.visuals().selection.bg_fill;
+    let corner = rect.right_top() + vec2(-16., 16.);
+    match number {
+        Some(number) => {
+            ui.painter().rect_stroke(
+                rect,
+                corner_radius,
+                Stroke::new(3., selection),
+                StrokeKind::Inside,
+            );
+            ui.painter()
+                .circle(corner, 11., selection, Stroke::new(1.5, Color32::WHITE));
+            ui.painter().text(
+                corner,
+                Align2::CENTER_CENTER,
+                (number + 1).to_string(),
+                FontId::proportional(12.),
+                Color32::WHITE,
+            );
+        }
+        None if response.hovered() => {
+            ui.painter().circle(
+                corner,
+                11.,
+                Color32::from_black_alpha(80),
+                Stroke::new(1.5, Color32::WHITE),
+            );
+        }
+        None => {}
+    }
+
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    response.on_hover_text(match error {
+        Some(error) => format!("{name}\n{error}"),
+        None => name.into_owned(),
+    })
 }
 
 /// Path within the journal's folder of `name`, which is in `folder`, also within it.
@@ -336,5 +467,39 @@ mod tests {
         browser.toggle("a.jpg".to_owned());
 
         assert_eq!(browser.chosen, ["b.jpg"]);
+    }
+
+    #[test]
+    fn choosing_all_adds_the_photos_of_the_folder_not_chosen_yet_in_its_order() {
+        let folder = Folder::new("all");
+        folder.file("2024/a.jpg");
+        folder.file("2024/b.jpg");
+        folder.file("2024/c.jpg");
+        let chosen = vec!["x.jpg".to_owned(), "2024/b.jpg".to_owned()];
+        let mut browser = Browser::new(&folder.journal(), chosen);
+
+        browser.toggle_all();
+
+        assert_eq!(
+            browser.chosen,
+            ["x.jpg", "2024/b.jpg", "2024/a.jpg", "2024/c.jpg"]
+        );
+    }
+
+    #[test]
+    fn choosing_all_once_all_are_chosen_unchooses_them() {
+        let folder = Folder::new("none");
+        folder.file("2024/a.jpg");
+        folder.file("2024/b.jpg");
+        let chosen = vec![
+            "2024/a.jpg".to_owned(),
+            "x.jpg".to_owned(),
+            "2024/b.jpg".to_owned(),
+        ];
+        let mut browser = Browser::new(&folder.journal(), chosen);
+
+        browser.toggle_all();
+
+        assert_eq!(browser.chosen, ["x.jpg"]);
     }
 }
