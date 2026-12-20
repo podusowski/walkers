@@ -5857,6 +5857,7 @@ dependencies = [
  "egui_extras",
  "env_logger",
  "geojson",
+ "image",
  "jiff",
  "serde_json",
  "thiserror 2.0.21",

@@ -3,11 +3,14 @@
 //! The journal is a GeoJSON `FeatureCollection` of `Point` features. Its `properties` have no
 //! schema, so the format can gain fields without migrations, and anything we do not understand
 //! survives a load-save round trip untouched. Each feature's `id` is the place's UUID.
+//!
+//! The journal can live at the top of a folder of photos, which its places then refer to by their
+//! paths within it.
 
 use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use geojson::{Feature, FeatureCollection, GeoJson, Geometry, JsonObject, feature::Id};
 use jiff::civil::Date;
@@ -16,6 +19,10 @@ use walkers::{Position, lon_lat};
 
 const NAME: &str = "name";
 const DATE: &str = "date";
+const PHOTOS: &str = "photos";
+
+/// Name of the journal in a folder.
+const FILE_NAME: &str = "wanderers.geojson";
 
 /// A single place in the journal.
 #[derive(Debug, Clone, PartialEq)]
@@ -28,6 +35,9 @@ pub struct Place {
     /// Of the visit. Saved as `YYYY-MM-DD`.
     pub date: Option<Date>,
 
+    /// Paths within the journal's folder, with `/` between folders.
+    pub photos: Vec<String>,
+
     /// Properties we do not understand, kept so that saving does not destroy them.
     unknown_properties: JsonObject,
 }
@@ -39,6 +49,7 @@ impl Place {
             position,
             name: name.into(),
             date: None,
+            photos: Vec::new(),
             unknown_properties: JsonObject::new(),
         }
     }
@@ -81,12 +92,24 @@ impl Place {
             properties.remove(DATE);
         }
 
+        let photos = match properties.get(PHOTOS) {
+            Some(serde_json::Value::Array(photos)) => photos
+                .iter()
+                .map(|photo| photo.as_str().map(str::to_owned))
+                .collect::<Option<Vec<_>>>(),
+            _ => None,
+        };
+        if photos.is_some() {
+            properties.remove(PHOTOS);
+        }
+
         Some(Self {
             // Places from before ids, and ids given by other tools, get a new one.
             id: id.unwrap_or_else(Uuid::new_v4),
             position: lon_lat(longitude, latitude),
             name,
             date,
+            photos: photos.unwrap_or_default(),
             unknown_properties: properties,
         })
     }
@@ -96,6 +119,9 @@ impl Place {
         properties.insert(NAME.to_owned(), self.name.to_owned().into());
         if let Some(date) = self.date {
             properties.insert(DATE.to_owned(), date.to_string().into());
+        }
+        if !self.photos.is_empty() {
+            properties.insert(PHOTOS.to_owned(), self.photos.clone().into());
         }
 
         Feature {
@@ -125,6 +151,20 @@ impl Journal {
         };
 
         Ok(Self { path, places })
+    }
+
+    /// The folder the journal is in, which its photos are in too.
+    pub fn folder(&self) -> &Path {
+        self.path
+            .parent()
+            .filter(|folder| !folder.as_os_str().is_empty())
+            .unwrap_or(Path::new("."))
+    }
+
+    /// Where the photo at `path` within the journal's folder is.
+    pub fn photo(&self, path: &str) -> PathBuf {
+        path.split('/')
+            .fold(self.folder().to_owned(), |path, part| path.join(part))
     }
 
     /// Write the journal, so that it either fully lands, or is not touched at all.
@@ -192,6 +232,15 @@ fn serialize(places: &[Place]) -> String {
     // Pretty printed, because a journal is something one might want to read, diff or edit by
     // hand.
     format!("{:#}\n", GeoJson::FeatureCollection(collection))
+}
+
+/// The journal in `path`, if it is a folder, and `path` itself otherwise.
+pub fn in_folder(path: PathBuf) -> PathBuf {
+    if path.is_dir() {
+        path.join(FILE_NAME)
+    } else {
+        path
+    }
 }
 
 /// Where the journal lives, unless told otherwise.
@@ -457,6 +506,63 @@ mod tests {
 
         assert_eq!(place.date, None);
         assert_eq!(saved_properties(&place)["date"], "1st of May");
+    }
+
+    #[test]
+    fn photos_are_read_and_saved() {
+        let place = with_properties(
+            r#"{ "name": "Rynek", "photos": ["2024/Wrocław/IMG_1234.jpg", "IMG_1240.jpg"] }"#,
+        );
+
+        assert_eq!(place.photos, ["2024/Wrocław/IMG_1234.jpg", "IMG_1240.jpg"]);
+        assert_eq!(
+            saved_properties(&place)["photos"],
+            serde_json::json!(["2024/Wrocław/IMG_1234.jpg", "IMG_1240.jpg"])
+        );
+    }
+
+    #[test]
+    fn places_can_have_no_photos() {
+        let place = with_properties(r#"{ "name": "Rynek" }"#);
+
+        assert!(place.photos.is_empty());
+        assert!(saved_properties(&place).get("photos").is_none());
+    }
+
+    /// Such as one written by hand, which is not ours to throw away.
+    #[test]
+    fn photos_which_cannot_be_read_are_kept_as_they_are() {
+        let place = with_properties(r#"{ "name": "Rynek", "photos": "IMG_1234.jpg" }"#);
+
+        assert!(place.photos.is_empty());
+        assert_eq!(saved_properties(&place)["photos"], "IMG_1234.jpg");
+    }
+
+    #[test]
+    fn a_journal_in_a_folder_is_called_after_the_app() {
+        let folder = std::env::temp_dir();
+        assert_eq!(in_folder(folder.clone()), folder.join("wanderers.geojson"));
+    }
+
+    #[test]
+    fn a_journal_given_as_a_file_is_that_file() {
+        let file = std::env::temp_dir().join("trip.geojson");
+        assert_eq!(in_folder(file.clone()), file);
+    }
+
+    #[test]
+    fn photos_are_found_next_to_the_journal() {
+        assert_eq!(
+            on_the_nas().photo("2024/IMG_1234.jpg"),
+            PathBuf::from("/nas/photos/2024/IMG_1234.jpg")
+        );
+    }
+
+    fn on_the_nas() -> Journal {
+        Journal {
+            path: PathBuf::from("/nas/photos/wanderers.geojson"),
+            places: Vec::new(),
+        }
     }
 
     #[test]

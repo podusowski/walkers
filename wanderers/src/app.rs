@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 
 use egui::{
-    Align2, DragPanButtons, Id, Image, Key, PointerButton, RichText, ScrollArea, Sense, Stroke,
-    StrokeKind, Ui, Window, vec2,
+    Align2, Button, DragPanButtons, Id, Image, Key, PointerButton, RichText, ScrollArea, Sense,
+    Stroke, StrokeKind, Ui, Window, vec2,
 };
 use egui_extras::DatePickerButton;
 use jiff::civil::Date;
@@ -11,8 +11,10 @@ use walkers::{Map, MapMemory, Position, lon_lat, sources};
 
 use crate::{
     basemaps::{Basemaps, basemaps},
+    browser::{self, Browser},
     journal::{self, Journal, Place},
     places::Places,
+    thumbnails::{Thumbnails, tile},
 };
 
 /// Where the map is centered when the app starts, until the journal has a say in it.
@@ -32,6 +34,12 @@ struct Naming {
     position: Position,
     name: String,
     date: Option<Date>,
+
+    /// Paths within the journal's folder, as the place refers to them.
+    photos: Vec<String>,
+
+    /// Open while choosing the photos.
+    browser: Option<Browser>,
     asked_for_focus: bool,
 }
 
@@ -43,6 +51,8 @@ impl Naming {
             position,
             name: String::new(),
             date: Some(today()),
+            photos: Vec::new(),
+            browser: None,
             asked_for_focus: false,
         }
     }
@@ -53,6 +63,8 @@ impl Naming {
             position: place.position,
             name: place.name.to_owned(),
             date: place.date,
+            photos: place.photos.clone(),
+            browser: None,
             asked_for_focus: false,
         }
     }
@@ -74,6 +86,8 @@ pub struct Wanderers {
     /// The journal's places and the new one, as every basemap draws them.
     places: Places,
 
+    thumbnails: Thumbnails,
+
     /// Something which went wrong after the journal was read, such as a failed save.
     problem: Option<String>,
 }
@@ -82,11 +96,12 @@ impl Wanderers {
     pub fn new(egui_ctx: egui::Context, journal: PathBuf) -> Self {
         let places = Places::default();
         let wanderers = Self {
-            basemaps: basemaps(egui_ctx, places.clone()),
+            basemaps: basemaps(egui_ctx.clone(), places.clone()),
             map_memory: MapMemory::default(),
             journal: Journal::load(journal),
             naming: None,
             places,
+            thumbnails: Thumbnails::new(egui_ctx),
             problem: None,
         };
         wanderers.show_places();
@@ -144,12 +159,14 @@ impl Wanderers {
             None => self.change(|places| {
                 let mut place = Place::new(naming.position, naming.name);
                 place.date = naming.date;
+                place.photos = naming.photos;
                 places.push(place);
             }),
             Some(id) => self.change(|places| {
                 if let Some(place) = places.iter_mut().find(|place| place.id == id) {
                     place.name = naming.name;
                     place.date = naming.date;
+                    place.photos = naming.photos;
                 }
             }),
         }
@@ -191,7 +208,16 @@ impl eframe::App for Wanderers {
         }
 
         if let Some(mut naming) = self.naming.take() {
-            match ask_for_name(ui, &mut naming) {
+            // A journal which could not be read cannot be changed anyway.
+            let outcome = match &self.journal {
+                Ok(journal) => {
+                    choose_photos(ui, &mut naming, journal, &self.thumbnails);
+                    ask_for_name(ui, &mut naming, journal, &self.thumbnails)
+                }
+                Err(_) => Outcome::Cancel,
+            };
+
+            match outcome {
                 Outcome::StillTyping => self.naming = Some(naming),
                 Outcome::Save => {
                     self.save(naming);
@@ -226,7 +252,12 @@ impl eframe::App for Wanderers {
 
 /// Asks for the date of the visit and the name of a place: a new one, or one of the journal's,
 /// which can also be removed.
-fn ask_for_name(ui: &Ui, naming: &mut Naming) -> Outcome {
+fn ask_for_name(
+    ui: &Ui,
+    naming: &mut Naming,
+    journal: &Journal,
+    thumbnails: &Thumbnails,
+) -> Outcome {
     let mut outcome = Outcome::StillTyping;
     let title = if naming.id.is_some() {
         "Place"
@@ -272,8 +303,10 @@ fn ask_for_name(ui: &Ui, naming: &mut Naming) -> Outcome {
                 naming.position.y()
             ));
 
+            photos(ui, naming, journal, thumbnails);
+
             ui.horizontal(|ui| {
-                let save = if naming.id.is_some() { "Rename" } else { "Add" };
+                let save = if naming.id.is_some() { "Save" } else { "Add" };
                 if ui.button(save).clicked() {
                     outcome = Outcome::Save;
                 }
@@ -290,6 +323,55 @@ fn ask_for_name(ui: &Ui, naming: &mut Naming) -> Outcome {
         });
 
     outcome
+}
+
+/// How wide the row of a place's photos gets, before it scrolls.
+const PHOTOS_WIDTH: f32 = 400.;
+
+/// The place's photos in a row, which scrolls once it is wide, and a way to choose them.
+fn photos(ui: &mut Ui, naming: &mut Naming, journal: &Journal, thumbnails: &Thumbnails) {
+    let mut removed = None;
+
+    if !naming.photos.is_empty() {
+        ScrollArea::horizontal()
+            .max_width(PHOTOS_WIDTH)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    for (index, photo) in naming.photos.iter().enumerate() {
+                        tile(ui, thumbnails, &journal.photo(photo), false).context_menu(|ui| {
+                            if ui.button("Remove from the place").clicked() {
+                                removed = Some(index);
+                            }
+                        });
+                    }
+                });
+            });
+    }
+
+    if let Some(index) = removed {
+        naming.photos.remove(index);
+    }
+
+    let choose = ui.add_enabled(naming.browser.is_none(), Button::new("Choose photos…"));
+    if choose.clicked() {
+        naming.browser = Some(Browser::new(journal, naming.photos.clone()));
+    }
+}
+
+/// The window to choose the place's photos in, while it is open.
+fn choose_photos(ui: &Ui, naming: &mut Naming, journal: &Journal, thumbnails: &Thumbnails) {
+    let Some(browser) = &mut naming.browser else {
+        return;
+    };
+
+    match browser.show(ui.ctx(), journal, thumbnails) {
+        browser::Outcome::StillBrowsing => {}
+        browser::Outcome::Done(chosen) => {
+            naming.photos = chosen;
+            naming.browser = None;
+        }
+        browser::Outcome::Cancel => naming.browser = None,
+    }
 }
 
 /// Size of a basemap's preview in the picker.
