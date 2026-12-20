@@ -229,7 +229,6 @@ impl eframe::App for Wanderers {
             self.choosing_basemap = choose_basemap(ui, &mut self.basemaps, &self.map_memory);
         }
         controls(ui, &mut self.map_memory, &mut self.choosing_basemap);
-        go_home(ui, &mut self.map_memory);
         acknowledge(ui, self.basemaps.attributions());
 
         match (&self.journal, &self.problem) {
@@ -453,7 +452,7 @@ fn preview(ui: &mut Ui, basemaps: &mut Basemaps, index: usize, map_memory: &MapM
     clicked
 }
 
-/// Buttons to choose the basemap, and to zoom in and out.
+/// Buttons to choose the basemap, to zoom in and out, and to go back home.
 fn controls(ui: &Ui, map_memory: &mut MapMemory, choosing_basemap: &mut bool) {
     Window::new("Map controls")
         .collapsible(false)
@@ -475,24 +474,18 @@ fn controls(ui: &Ui, map_memory: &mut MapMemory, choosing_basemap: &mut bool) {
                 if ui.button(RichText::new("➖").heading()).clicked() {
                     let _ = map_memory.zoom_out();
                 }
-            });
-        });
-}
 
-/// Once the map is dragged away, offer a way back.
-fn go_home(ui: &Ui, map_memory: &mut MapMemory) {
-    if map_memory.detached().is_some() {
-        Window::new("Go home")
-            .collapsible(false)
-            .resizable(false)
-            .title_bar(false)
-            .anchor(Align2::RIGHT_BOTTOM, [-10., -10.])
-            .show(ui.ctx(), |ui| {
-                if ui.button(RichText::new("go back home").heading()).clicked() {
-                    map_memory.follow_my_position();
+                // Only once the map is dragged away.
+                if map_memory.detached().is_some() {
+                    let home = ui
+                        .button(RichText::new("⌂").heading())
+                        .on_hover_text("Go back home");
+                    if home.clicked() {
+                        map_memory.follow_my_position();
+                    }
                 }
             });
-    }
+        });
 }
 
 /// A journal we failed to read is complained about, and not quietly treated as an empty one,
