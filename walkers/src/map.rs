@@ -218,7 +218,7 @@ impl Map<'_, '_, '_> {
         // Zooming and dragging need to be exclusive, otherwise the map will get dragged when
         // pinch gesture is used.
         let changed = if (zoom_delta - 1.0).abs() > 0.001
-            && ui.ui_contains_pointer()
+            && response.contains_pointer()
             && self.options.zoom_gesture_enabled
         {
             // Displacement of mouse pointer relative to widget center
@@ -268,7 +268,7 @@ impl Map<'_, '_, '_> {
             )
         };
 
-        if ui.ui_contains_pointer() && self.options.panning {
+        if response.contains_pointer() && self.options.panning {
             // Panning by scrolling, e.g. two-finger drag on a touchpad. Taking the delta consumes
             // it, so that it's not acted upon again by a container the map is nested in, such as
             // a `ScrollArea`.
@@ -292,14 +292,14 @@ impl Map<'_, '_, '_> {
         let mut zoom_delta = ui.input(|input| input.zoom_delta()) as f64;
 
         if self.options.double_click_to_zoom
-            && ui.ui_contains_pointer()
+            && response.contains_pointer()
             && response.double_clicked_by(PointerButton::Primary)
         {
             zoom_delta = 2.0;
         }
 
         if self.options.double_click_to_zoom_out
-            && ui.ui_contains_pointer()
+            && response.contains_pointer()
             && response.double_clicked_by(PointerButton::Secondary)
         {
             zoom_delta = 0.0;
@@ -307,7 +307,7 @@ impl Map<'_, '_, '_> {
 
         if !self.options.zoom_with_ctrl
             && self.options.zoom_gesture_enabled
-            && ui.ui_contains_pointer()
+            && response.contains_pointer()
         {
             // The same as egui does with ctrl + scroll. With ctrl held, the scroll delta is
             // already zero here.
@@ -480,5 +480,63 @@ mod tests {
 
         assert!(with_ctrl > 0.);
         approx::assert_relative_eq!(without_ctrl, with_ctrl, max_relative = 0.05);
+    }
+
+    /// Turn the mouse wheel by one notch over a panel beside the map, as in an app with a sidebar,
+    /// and give what became of the map.
+    fn wheel_notch_beside_the_map(zoom_with_ctrl: bool) -> MapMemory {
+        let ctx = Context::default();
+        let mut memory = MapMemory::default();
+        let screen = Rect::from_min_size(pos2(0., 0.), vec2(1024., 768.));
+        let beside = pos2(100., 384.);
+
+        let mut frames = vec![
+            vec![egui::Event::PointerMoved(beside)],
+            vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: vec2(0., 1.),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        ];
+        frames.extend((0..120).map(|_| Vec::new()));
+
+        for (frame, events) in frames.into_iter().enumerate() {
+            let input = RawInput {
+                screen_rect: Some(screen),
+                time: Some(frame as f64 / 60.),
+                predicted_dt: 1. / 60.,
+                events,
+                ..Default::default()
+            };
+
+            let mut output = ctx.run_ui(input, |ui| {
+                egui::Panel::left("beside")
+                    .exact_size(300.)
+                    .show(ui, |ui| ui.label("Nothing to scroll here."));
+                ui.add(
+                    Map::new(None, &mut memory, lon_lat(21.00027, 52.26470))
+                        .zoom_with_ctrl(zoom_with_ctrl),
+                );
+            });
+            output.textures_delta.clear();
+        }
+
+        memory
+    }
+
+    #[test]
+    fn the_wheel_beside_the_map_does_not_zoom_it() {
+        let memory = wheel_notch_beside_the_map(false);
+
+        assert_eq!(memory.zoom(), MapMemory::default().zoom());
+    }
+
+    #[test]
+    fn the_wheel_beside_the_map_does_not_pan_it() {
+        let memory = wheel_notch_beside_the_map(true);
+
+        assert!(memory.detached().is_none());
     }
 }
