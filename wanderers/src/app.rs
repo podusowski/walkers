@@ -1,18 +1,15 @@
 use std::path::PathBuf;
 
 use egui::{
-    Align2, Color32, DragPanButtons, Image, Key, PointerButton, RichText, ScrollArea, Sense,
-    Stroke, StrokeKind, Ui, Window, vec2,
+    Align2, DragPanButtons, Image, Key, PointerButton, RichText, ScrollArea, Sense, Stroke,
+    StrokeKind, Ui, Window, vec2,
 };
 use walkers::{Map, MapMemory, Position, lon_lat, sources};
-use walkers_extras::{
-    GroupedPlaces, LabeledSymbol, LabeledSymbolGroup, LabeledSymbolGroupStyle, LabeledSymbolStyle,
-    Symbol,
-};
 
 use crate::{
     basemaps::{Basemaps, basemaps},
     journal::{self, Journal, Place},
+    places::Places,
 };
 
 /// Where the map is centered when the app starts, until the journal has a say in it.
@@ -39,19 +36,36 @@ pub struct Wanderers {
     journal: Result<Journal, journal::Error>,
     new_place: Option<NewPlace>,
 
+    /// The journal's places and the new one, as every basemap draws them.
+    places: Places,
+
     /// Something which went wrong after the journal was read, such as a failed save.
     problem: Option<String>,
 }
 
 impl Wanderers {
     pub fn new(egui_ctx: egui::Context, journal: PathBuf) -> Self {
-        Self {
-            basemaps: basemaps(egui_ctx),
+        let places = Places::default();
+        let wanderers = Self {
+            basemaps: basemaps(egui_ctx, places.clone()),
             map_memory: MapMemory::default(),
             journal: Journal::load(journal),
             new_place: None,
+            places,
             problem: None,
-        }
+        };
+        wanderers.show_places();
+        wanderers
+    }
+
+    /// Hand the places over to be drawn, after any change to them or to the new one.
+    fn show_places(&self) {
+        let places = self
+            .journal
+            .as_ref()
+            .map_or(&[][..], |journal| &journal.places);
+        let pending = self.new_place.as_ref().map(|new_place| new_place.position);
+        self.places.show(places, pending);
     }
 
     /// Every addition is written out right away, so that there is no unsaved journal to lose.
@@ -70,30 +84,14 @@ impl Wanderers {
 
 impl eframe::App for Wanderers {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
-        let pending = self.new_place.as_ref().map(|new_place| new_place.position);
-
         let mut map = Map::new(None, &mut self.map_memory, home()).zoom_with_ctrl(false);
 
         if let Some(basemap) = self.basemaps.selected_mut() {
             map = map.with_layer(basemap, 1.0);
         }
 
-        if let Ok(journal) = &self.journal {
-            map = map.with_plugin(places(&journal.places));
-        }
-
         let clicked_at = map
-            .show(ui, |ui, response, projector, _| {
-                // Drawn outside of the grouped places, so that it does not disappear into a
-                // cluster while it is still being named.
-                if let Some(position) = pending {
-                    ui.painter().circle_filled(
-                        projector.project(position).to_pos2(),
-                        7.,
-                        Color32::from_rgb(0xE0, 0x6C, 0x00),
-                    );
-                }
-
+            .show(ui, |_, response, projector, _| {
                 // `changed` tells a click apart from the end of a drag across the map.
                 if response.changed() || !response.clicked_by(PointerButton::Primary) {
                     return None;
@@ -104,6 +102,8 @@ impl eframe::App for Wanderers {
                     .map(|clicked_at| projector.unproject(clicked_at.to_vec2()))
             })
             .inner;
+
+        let mut changed = clicked_at.is_some();
 
         // Clicking again moves the place being named, rather than starting over.
         if let Some(position) = clicked_at {
@@ -122,9 +122,18 @@ impl eframe::App for Wanderers {
         if let Some(mut new_place) = self.new_place.take() {
             match ask_for_name(ui, &mut new_place) {
                 Outcome::StillTyping => self.new_place = Some(new_place),
-                Outcome::Add => self.add(new_place),
-                Outcome::Cancel => {}
+                Outcome::Add => {
+                    self.add(new_place);
+                    changed = true;
+                }
+                Outcome::Cancel => changed = true,
             }
+        }
+
+        // The map was already drawn this frame, so the change shows in the next one.
+        if changed {
+            self.show_places();
+            ui.ctx().request_repaint();
         }
 
         basemap(ui, &mut self.basemaps, &self.map_memory);
@@ -180,28 +189,6 @@ fn ask_for_name(ui: &Ui, new_place: &mut NewPlace) -> Outcome {
         });
 
     outcome
-}
-
-/// Places are grouped, so that a journal which got dense in one city is still readable when
-/// the whole country is on the screen.
-fn places(places: &[journal::Place]) -> impl walkers::Plugin {
-    GroupedPlaces::new(
-        places
-            .iter()
-            .map(|place| LabeledSymbol {
-                position: place.position,
-                label: place.name.to_owned(),
-                symbol: Some(Symbol::Circle("📍".to_owned())),
-                style: LabeledSymbolStyle {
-                    symbol_size: 20.,
-                    ..Default::default()
-                },
-            })
-            .collect(),
-        LabeledSymbolGroup {
-            style: LabeledSymbolGroupStyle::default(),
-        },
-    )
 }
 
 /// Size of a basemap's preview in the picker.

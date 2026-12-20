@@ -1,6 +1,7 @@
 mod app;
 mod basemaps;
 mod journal;
+mod places;
 mod style;
 
 use app::Wanderers;
