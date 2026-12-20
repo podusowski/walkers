@@ -6,7 +6,7 @@ use jiff::SignedDuration;
 use jiff::civil::DateTime;
 use walkers::Position;
 
-use crate::journal::Place;
+use crate::journal::Journal;
 use crate::scan::Shot;
 
 /// How far from home a photo is taken away from it, in kilometres.
@@ -24,6 +24,9 @@ pub struct Trip {
     /// Within the journal's folder, in the order they were taken.
     pub photos: Vec<String>,
 
+    /// Where the photo nearest the middle of the others was taken.
+    pub position: Position,
+
     pub first: DateTime,
     pub last: DateTime,
 
@@ -31,18 +34,29 @@ pub struct Trip {
     pub name: Option<String>,
 }
 
-/// The trips in `shots` away from `home`, newest first. Photos already in one of the `places` are
-/// left out.
-pub fn suggest(shots: &[Shot], places: &[Place], home: Position) -> Vec<Trip> {
-    let used: HashSet<&str> = places
+/// The trips in `shots` away from the journal's home, newest first. Photos already in one of its
+/// places, or taken when it says there was no trip, are left out. None without a home.
+pub fn suggest(shots: &[Shot], journal: &Journal) -> Vec<Trip> {
+    let Some(home) = journal.home else {
+        return Vec::new();
+    };
+    let used: HashSet<&str> = journal
+        .places
         .iter()
         .flat_map(|place| place.photos.iter().map(String::as_str))
         .collect();
+    let no_trip = |taken: DateTime| {
+        journal
+            .not_trips
+            .iter()
+            .any(|[first, last]| *first <= taken && taken <= *last)
+    };
 
     let mut dated: Vec<(DateTime, &Shot)> = shots
         .iter()
         .filter(|shot| !used.contains(shot.path.as_str()))
         .filter_map(|shot| Some((shot.taken?, shot)))
+        .filter(|(taken, _)| !no_trip(*taken))
         .collect();
     dated.sort_by_key(|(taken, _)| *taken);
 
@@ -90,7 +104,10 @@ pub fn suggest(shots: &[Shot], places: &[Place], home: Position) -> Vec<Trip> {
         .map(|mut run| {
             run.sort_by_key(|(taken, _)| *taken);
             let photos: Vec<String> = run.iter().map(|(_, shot)| shot.path.clone()).collect();
+            let positions: Vec<Position> =
+                run.iter().filter_map(|(_, shot)| shot.position).collect();
             Trip {
+                position: middle(&positions),
                 first: run[0].0,
                 last: run[run.len() - 1].0,
                 name: name(&photos),
@@ -100,6 +117,21 @@ pub fn suggest(shots: &[Shot], places: &[Place], home: Position) -> Vec<Trip> {
         .collect();
     trips.reverse();
     trips
+}
+
+/// The one of the `positions` nearest to their average, so that it is where a photo was taken.
+/// There has to be at least one.
+fn middle(positions: &[Position]) -> Position {
+    let count = positions.len() as f64;
+    let average = walkers::lon_lat(
+        positions.iter().map(|position| position.x()).sum::<f64>() / count,
+        positions.iter().map(|position| position.y()).sum::<f64>() / count,
+    );
+    positions
+        .iter()
+        .copied()
+        .min_by(|a, b| km(*a, average).total_cmp(&km(*b, average)))
+        .unwrap_or(average)
 }
 
 /// Distance between `a` and `b` along the Earth's surface, in kilometres.
@@ -137,6 +169,7 @@ mod tests {
     use walkers::lon_lat;
 
     use super::*;
+    use crate::journal::Place;
 
     fn wroclaw() -> Position {
         lon_lat(17.0321, 51.1101)
@@ -175,6 +208,16 @@ mod tests {
             .collect()
     }
 
+    /// A journal with home in Wrocław, and `places`.
+    fn journal(places: Vec<Place>) -> Journal {
+        Journal {
+            path: "wanderers.geojson".into(),
+            places,
+            home: Some(wroclaw()),
+            not_trips: Vec::new(),
+        }
+    }
+
     fn paths(trip: &Trip) -> Vec<&str> {
         trip.photos.iter().map(String::as_str).collect()
     }
@@ -183,7 +226,7 @@ mod tests {
     fn photos_taken_away_from_home_make_a_trip() {
         let shots = [at_home(), in_tatry(3)].concat();
 
-        let trips = suggest(&shots, &[], wroclaw());
+        let trips = suggest(&shots, &journal(Vec::new()));
 
         assert_eq!(trips.len(), 1);
         assert_eq!(
@@ -199,7 +242,7 @@ mod tests {
     fn too_few_photos_make_no_trip() {
         let shots = [at_home(), in_tatry(2)].concat();
 
-        assert!(suggest(&shots, &[], wroclaw()).is_empty());
+        assert!(suggest(&shots, &journal(Vec::new())).is_empty());
     }
 
     #[test]
@@ -213,7 +256,7 @@ mod tests {
         }
         let shots = [at_home(), in_tatry(3), later].concat();
 
-        let trips = suggest(&shots, &[], wroclaw());
+        let trips = suggest(&shots, &journal(Vec::new()));
 
         let names: Vec<_> = trips.iter().map(|trip| trip.name.as_deref()).collect();
         assert_eq!(names, [Some("Pieniny"), Some("Tatry")]);
@@ -225,7 +268,7 @@ mod tests {
         let between = date(2025, 7, 12).at(10, 50, 0, 0);
         shots.push(shot("2025/home.jpg", between, Some(wroclaw())));
 
-        let trips = suggest(&shots, &[], wroclaw());
+        let trips = suggest(&shots, &journal(Vec::new()));
 
         assert_eq!(trips.len(), 2);
         assert_eq!(trips[0].photos.len(), 3);
@@ -240,7 +283,7 @@ mod tests {
         let after = date(2025, 7, 20).at(10, 0, 0, 0);
         shots.push(shot("2025/later.jpg", after, None));
 
-        let trips = suggest(&shots, &[], wroclaw());
+        let trips = suggest(&shots, &journal(Vec::new()));
 
         assert_eq!(
             paths(&trips[0]),
@@ -259,7 +302,7 @@ mod tests {
         let mut place = Place::new(tatry(), "Morskie Oko");
         place.photos = vec!["2025/Tatry/0.jpg".to_owned(), "2025/Tatry/1.jpg".to_owned()];
 
-        assert!(suggest(&shots, &[place], wroclaw()).is_empty());
+        assert!(suggest(&shots, &journal(vec![place])).is_empty());
     }
 
     #[test]
@@ -276,5 +319,37 @@ mod tests {
 
         // Wrocław to Warsaw.
         assert!((km - 301.).abs() < 2., "{km}");
+    }
+
+    #[test]
+    fn photos_taken_when_there_was_no_trip_are_left_out() {
+        let shots = [at_home(), in_tatry(4)].concat();
+        let mut journal = journal(Vec::new());
+        journal.not_trips = vec![[
+            date(2025, 7, 12).at(10, 0, 0, 0),
+            date(2025, 7, 12).at(10, 20, 0, 0),
+        ]];
+
+        assert!(suggest(&shots, &journal).is_empty());
+    }
+
+    #[test]
+    fn there_are_no_trips_without_a_home() {
+        let shots = [at_home(), in_tatry(3)].concat();
+        let mut journal = journal(Vec::new());
+        journal.home = None;
+
+        assert!(suggest(&shots, &journal).is_empty());
+    }
+
+    #[test]
+    fn a_trip_is_where_the_photo_nearest_the_middle_was_taken() {
+        let positions = [
+            lon_lat(20.0, 49.0),
+            lon_lat(20.1, 49.1),
+            lon_lat(20.5, 49.5),
+        ];
+
+        assert_eq!(middle(&positions), lon_lat(20.1, 49.1));
     }
 }

@@ -394,6 +394,7 @@ mod tests {
                 path: self.0.join("wanderers.geojson"),
                 places: Vec::new(),
                 home: None,
+                not_trips: Vec::new(),
             }
         }
     }

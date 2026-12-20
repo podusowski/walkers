@@ -255,6 +255,46 @@ impl Wanderers {
         }
     }
 
+    /// The trip the photos tell of, by its place among them, goes into the journal as a place, and
+    /// opens.
+    fn add_trip(&mut self, index: usize) {
+        let Ok(journal) = &mut self.journal else {
+            return;
+        };
+        if index >= self.trips.len() {
+            return;
+        }
+
+        // Taken out now, not when the trips are guessed again, which may be a second later.
+        let trip = self.trips.remove(index);
+        let mut place = Place::new(trip.position, trip.name.unwrap_or_default());
+        place.date = Some(trip.first.date());
+        place.photos = trip.photos;
+        let id = place.id;
+        journal.places.push(place);
+        self.problem = journal.save().err().map(|error| error.to_string());
+        self.guessed_from = None;
+
+        self.picked(id);
+        self.scroll_to_selected = true;
+    }
+
+    /// The trip the photos tell of, by its place among them, was no trip. The journal keeps its
+    /// time, so that it is not told of again.
+    fn not_a_trip(&mut self, index: usize) {
+        let Ok(journal) = &mut self.journal else {
+            return;
+        };
+        if index >= self.trips.len() {
+            return;
+        }
+
+        let trip = self.trips.remove(index);
+        journal.not_trips.push([trip.first, trip.last]);
+        self.problem = journal.save().err().map(|error| error.to_string());
+        self.guessed_from = None;
+    }
+
     /// Guess the trips again if more photos were read or the journal changed. While photos are
     /// still being read, at most once a second, as there may be many of them. `now` is in seconds
     /// of egui's clock.
@@ -262,15 +302,11 @@ impl Wanderers {
         let (Some(scan), Ok(journal)) = (&self.scan, &self.journal) else {
             return;
         };
-        let Some(home) = journal.home else {
-            self.trips.clear();
-            return;
-        };
 
         let progress = scan.progress();
         let more = self.guessed_from != Some(progress.shots.len());
         if more && (progress.done || now - self.guessed_at >= 1.) {
-            self.trips = trips::suggest(&progress.shots, &journal.places, home);
+            self.trips = trips::suggest(&progress.shots, journal);
             self.guessed_from = Some(progress.shots.len());
             self.guessed_at = now;
         }
@@ -337,7 +373,17 @@ impl eframe::App for Wanderers {
         if picked.set_home {
             self.start_pinning(Pin::Home);
         }
-        if picked.clicked.is_some() || picked.add || picked.hovered != self.hovered {
+        if let Some(index) = picked.add_trip {
+            self.add_trip(index);
+        }
+        if let Some(index) = picked.not_a_trip {
+            self.not_a_trip(index);
+        }
+        if picked.clicked.is_some()
+            || picked.add
+            || picked.add_trip.is_some()
+            || picked.hovered != self.hovered
+        {
             self.hovered = picked.hovered;
             self.show_places();
         }
@@ -657,6 +703,7 @@ mod tests {
                 path: path.clone(),
                 places: places.iter().map(|&place| place.clone()).collect(),
                 home: None,
+                not_trips: Vec::new(),
             });
             Self { wanderers, path }
         }
@@ -839,5 +886,47 @@ mod tests {
         assert!(fixture.wanderers.editing.is_none());
         assert_eq!(Journal::load(&fixture.path).unwrap().home, Some(home));
         assert_eq!(fixture.wanderers.home(), home);
+    }
+
+    fn trip() -> Trip {
+        Trip {
+            photos: vec!["2025/Tatry/1.jpg".to_owned(), "2025/Tatry/2.jpg".to_owned()],
+            position: lon_lat(20.07, 49.20),
+            first: "2025-07-12T10:00:00".parse().unwrap(),
+            last: "2025-07-15T18:00:00".parse().unwrap(),
+            name: Some("Tatry".to_owned()),
+        }
+    }
+
+    #[test]
+    fn adding_a_trip_saves_it_as_a_place_and_opens_it() {
+        let rynek = rynek();
+        let mut fixture = Fixture::new("add-trip", &[&rynek]);
+        fixture.wanderers.trips = vec![trip()];
+
+        fixture.wanderers.add_trip(0);
+
+        let saved = Journal::load(&fixture.path).unwrap();
+        let place = saved.places.last().unwrap();
+        assert_eq!(place.name, "Tatry");
+        assert_eq!(place.date, Some(jiff::civil::date(2025, 7, 12)));
+        assert_eq!(place.photos, trip().photos);
+        assert_eq!(place.position, trip().position);
+        assert_eq!(fixture.wanderers.selected, Some(place.id));
+        assert_eq!(fixture.edited_name(), Some("Tatry"));
+        assert!(fixture.wanderers.trips.is_empty());
+    }
+
+    #[test]
+    fn a_trip_which_is_not_one_is_saved_and_not_told_of_again() {
+        let mut fixture = Fixture::new("not-a-trip", &[]);
+        fixture.wanderers.trips = vec![trip()];
+
+        fixture.wanderers.not_a_trip(0);
+
+        let saved = Journal::load(&fixture.path).unwrap();
+        assert_eq!(saved.not_trips, vec![[trip().first, trip().last]]);
+        assert!(saved.places.is_empty());
+        assert!(fixture.wanderers.trips.is_empty());
     }
 }

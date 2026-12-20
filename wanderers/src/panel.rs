@@ -59,6 +59,12 @@ pub struct Picked {
 
     /// Home is to be set.
     pub set_home: bool,
+
+    /// The trip the photos tell of, by its place among them, is to go into the journal.
+    pub add_trip: Option<usize>,
+
+    /// The trip the photos tell of, by its place among them, was no trip.
+    pub not_a_trip: Option<usize>,
 }
 
 /// What reading the photos found so far.
@@ -124,8 +130,12 @@ pub fn show(
                 let set_home = Button::new("Set home…");
                 picked.set_home = ui.add_enabled(!pinning, set_home).clicked();
             } else {
-                for trip in photos.trips {
-                    suggestion(ui, trip, journal, thumbnails);
+                for (index, trip) in photos.trips.iter().enumerate() {
+                    match suggestion(ui, trip, journal, thumbnails) {
+                        Some(Answer::Add) => picked.add_trip = Some(index),
+                        Some(Answer::NotATrip) => picked.not_a_trip = Some(index),
+                        None => {}
+                    }
                 }
                 ui.add_space(6.);
                 ui.horizontal(|ui| {
@@ -150,30 +160,57 @@ fn heading(ui: &mut Ui, text: &str) {
     });
 }
 
+/// What is to become of a trip the photos tell of.
+enum Answer {
+    Add,
+    NotATrip,
+}
+
 /// A trip the photos tell of: the day it started, its name, its days and some of its photos. It is
-/// dimmed, as it is not in the journal yet.
-fn suggestion(ui: &mut Ui, trip: &Trip, journal: &Journal, thumbnails: &Thumbnails) {
+/// dimmed, as it is not in the journal yet. Its buttons are not.
+fn suggestion(
+    ui: &mut Ui,
+    trip: &Trip,
+    journal: &Journal,
+    thumbnails: &Thumbnails,
+) -> Option<Answer> {
+    let mut answer = None;
     Frame::new().inner_margin(Margin::same(6)).show(ui, |ui| {
-        ui.multiply_opacity(0.5);
         ui.set_width(ui.available_width());
         ui.horizontal_top(|ui| {
-            day(ui, Some(trip.first.date()));
+            ui.scope(|ui| {
+                ui.multiply_opacity(0.5);
+                day(ui, Some(trip.first.date()));
+            });
 
             ui.vertical(|ui| {
-                let name = trip.name.as_deref().unwrap_or("Away from home");
-                ui.label(RichText::new(name).size(15.).strong());
-                let count = match trip.photos.len() {
-                    1 => "1 photo".to_owned(),
-                    count => format!("{count} photos"),
-                };
-                ui.weak(format!(
-                    "{} · {count}",
-                    days(trip.first.date(), trip.last.date())
-                ));
-                photos(ui, &trip.photos, journal, thumbnails);
+                ui.scope(|ui| {
+                    ui.multiply_opacity(0.5);
+                    let name = trip.name.as_deref().unwrap_or("Away from home");
+                    ui.label(RichText::new(name).size(15.).strong());
+                    let count = match trip.photos.len() {
+                        1 => "1 photo".to_owned(),
+                        count => format!("{count} photos"),
+                    };
+                    ui.weak(format!(
+                        "{} · {count}",
+                        days(trip.first.date(), trip.last.date())
+                    ));
+                    photos(ui, &trip.photos, journal, thumbnails);
+                });
+
+                ui.horizontal(|ui| {
+                    if ui.button("Add to journal").clicked() {
+                        answer = Some(Answer::Add);
+                    }
+                    if ui.button("Not a trip").clicked() {
+                        answer = Some(Answer::NotATrip);
+                    }
+                });
             });
         });
     });
+    answer
 }
 
 /// The days from `first` to `last`, such as "12–13 July 2025".
