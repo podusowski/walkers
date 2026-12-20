@@ -127,7 +127,8 @@ impl Wanderers {
             .map_or(&[][..], |journal| &journal.places)
     }
 
-    /// Hand the journal's places, the new one and the highlighted ones over to be drawn.
+    /// Hand the journal's places, the trips not in it yet, the new place and the highlighted ones
+    /// over to be drawn.
     fn show_places(&self) {
         let pending = self
             .editing
@@ -139,7 +140,7 @@ impl Wanderers {
             .flatten()
             .collect();
         self.places
-            .show(self.journal_places(), pending, &highlighted);
+            .show(self.journal_places(), &self.trips, pending, &highlighted);
     }
 
     /// Picked in the journal: it opens, and the map moves to it.
@@ -297,7 +298,7 @@ impl Wanderers {
 
     /// Guess the trips again if more photos were read or the journal changed. While photos are
     /// still being read, at most once a second, as there may be many of them. `now` is in seconds
-    /// of egui's clock.
+    /// of egui's clock. Changed trips are handed over to be drawn.
     fn guess_trips(&mut self, now: f64) {
         let (Some(scan), Ok(journal)) = (&self.scan, &self.journal) else {
             return;
@@ -306,9 +307,13 @@ impl Wanderers {
         let progress = scan.progress();
         let more = self.guessed_from != Some(progress.shots.len());
         if more && (progress.done || now - self.guessed_at >= 1.) {
-            self.trips = trips::suggest(&progress.shots, journal);
+            let trips = trips::suggest(&progress.shots, journal);
             self.guessed_from = Some(progress.shots.len());
             self.guessed_at = now;
+            if trips != self.trips {
+                self.trips = trips;
+                self.show_places();
+            }
         }
     }
 
@@ -382,6 +387,7 @@ impl eframe::App for Wanderers {
         if picked.clicked.is_some()
             || picked.add
             || picked.add_trip.is_some()
+            || picked.not_a_trip.is_some()
             || picked.hovered != self.hovered
         {
             self.hovered = picked.hovered;

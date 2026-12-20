@@ -1,4 +1,5 @@
-//! The journal's places, as map data which every basemap's style draws over the map.
+//! The journal's places and the trips the photos tell of, as map data which every basemap's style
+//! draws over the map.
 
 use uuid::Uuid;
 use walkers::{
@@ -7,16 +8,19 @@ use walkers::{
 };
 
 use crate::journal::Place;
+use crate::trips::Trip;
 
 /// Name of the source, and of its only layer.
 const PLACES: &str = "places";
 
 /// Names of the icons, kept apart from those of the basemaps' styles.
 const PLACE: &str = "journal_place";
+const TRIP: &str = "journal_trip";
 const PENDING: &str = "journal_pending";
 const HIGHLIGHTED: &str = "journal_highlighted";
 
-/// The places, and the new one being added, as features. Clones share them.
+/// The places, the trips not in the journal yet, and the new place being added, as features.
+/// Clones share them.
 #[derive(Clone)]
 pub struct Places {
     source: MemorySource,
@@ -31,9 +35,22 @@ impl Default for Places {
 }
 
 impl Places {
-    /// Draw `places` from now on, and the new one being added at `pending`. The `highlighted`
-    /// ones stand out.
-    pub fn show(&self, places: &[Place], pending: Option<Position>, highlighted: &[Uuid]) {
+    /// Draw `places` and `trips` from now on, and the new place being added at `pending`. The
+    /// `highlighted` places stand out.
+    pub fn show(
+        &self,
+        places: &[Place],
+        trips: &[Trip],
+        pending: Option<Position>,
+        highlighted: &[Uuid],
+    ) {
+        let trips = trips.iter().map(|trip| {
+            let feature = Feature::new(trip.position).with_property("trip", true);
+            match &trip.name {
+                Some(name) => feature.with_property("name", name.as_str()),
+                None => feature,
+            }
+        });
         let features = places
             .iter()
             .map(|place| {
@@ -46,6 +63,7 @@ impl Places {
                     feature
                 }
             })
+            .chain(trips)
             .chain(pending.map(|position| Feature::new(position).with_property("pending", true)))
             .collect();
 
@@ -74,6 +92,27 @@ pub fn at(basemap: &mut StyledSources, position: Position, zoom: f64) -> Option<
 /// Last in the style, so that they are placed before the basemap's labels.
 fn layers() -> Vec<StyleLayer> {
     vec![
+        // trips not in the journal yet, a ring on each, first so that places are placed before them
+        StyleLayer::Symbol {
+            source: Some(PLACES.into()),
+            source_layer: PLACES.into(),
+            minzoom: None,
+            filter: Some(Filter(json!(["has", "trip"]))),
+            layout: Layout {
+                icon_image: Some(json!(TRIP)),
+                text_field: Some(json!(["get", "name"])),
+                text_size: Some(Float(json!(13))),
+                text_anchor: Some(json!("top")),
+                text_offset: Some(json!([0, 0.6])),
+                ..Default::default()
+            },
+            paint: Some(Paint {
+                text_color: Some("#707070".into()),
+                text_halo_color: Some("#ffffff".into()),
+                text_halo_width: Some(Float(json!(1.5))),
+                ..Default::default()
+            }),
+        },
         // places, a dot on each, named under it
         StyleLayer::Symbol {
             source: Some(PLACES.into()),
@@ -81,6 +120,7 @@ fn layers() -> Vec<StyleLayer> {
             minzoom: None,
             filter: Some(Filter(json!([
                 "all",
+                ["!has", "trip"],
                 ["!has", "pending"],
                 ["!has", "highlighted"]
             ]))),
@@ -135,9 +175,10 @@ fn layers() -> Vec<StyleLayer> {
     ]
 }
 
-fn icons() -> [(String, Vec<IconShape>); 3] {
+fn icons() -> [(String, Vec<IconShape>); 4] {
     [
         (PLACE.to_owned(), dot(5.0, "#d7263d")),
+        (TRIP.to_owned(), ring(5.0, "#d7263d")),
         (HIGHLIGHTED.to_owned(), dot(8.0, "#d7263d")),
         (PENDING.to_owned(), dot(7.0, "#e06c00")),
     ]
@@ -145,18 +186,31 @@ fn icons() -> [(String, Vec<IconShape>); 3] {
 
 /// A dot of `color`, `radius` points from where it stands, outlined in white.
 fn dot(radius: f32, color: &str) -> Vec<IconShape> {
-    let circle: Vec<[f32; 2]> = (0..=24)
-        .map(|step| {
-            let angle = step as f32 / 24.0 * std::f32::consts::TAU;
-            [radius * angle.cos(), radius * angle.sin()]
-        })
-        .collect();
-
+    let circle = circle(radius);
     vec![
         // Twice as wide as the outline, as the dot covers half of it.
         IconShape::line(circle.clone(), "#ffffff", 3.0),
         IconShape::fill(circle, color),
     ]
+}
+
+/// A white dot, `radius` points from where it stands, outlined in `color`.
+fn ring(radius: f32, color: &str) -> Vec<IconShape> {
+    let circle = circle(radius);
+    vec![
+        IconShape::fill(circle.clone(), "#ffffff"),
+        IconShape::line(circle, color, 2.0),
+    ]
+}
+
+/// Points around a circle, `radius` points from where it stands.
+fn circle(radius: f32) -> Vec<[f32; 2]> {
+    (0..=24)
+        .map(|step| {
+            let angle = step as f32 / 24.0 * std::f32::consts::TAU;
+            [radius * angle.cos(), radius * angle.sin()]
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -189,7 +243,7 @@ mod tests {
         let places = Places::default();
         let rynek = Place::new(lon_lat(17.0321, 51.1101), "Rynek");
 
-        places.show(std::slice::from_ref(&rynek), None, &[]);
+        places.show(std::slice::from_ref(&rynek), &[], None, &[]);
 
         assert_eq!(
             shown(&places),
@@ -205,7 +259,7 @@ mod tests {
         let places = Places::default();
         let rynek = Place::new(lon_lat(17.0321, 51.1101), "Rynek");
 
-        places.show(&[rynek], Some(lon_lat(17.0, 51.0)), &[]);
+        places.show(&[rynek], &[], Some(lon_lat(17.0, 51.0)), &[]);
 
         let shown = shown(&places);
         assert_eq!(shown.len(), 2);
@@ -218,7 +272,7 @@ mod tests {
         let rynek = Place::new(lon_lat(17.0321, 51.1101), "Rynek");
         let sniezka = Place::new(lon_lat(15.7400, 50.7360), "Śnieżka");
 
-        places.show(&[rynek.clone(), sniezka], None, &[rynek.id]);
+        places.show(&[rynek.clone(), sniezka], &[], None, &[rynek.id]);
 
         let shown = shown(&places);
         assert!(shown[0].contains(&("highlighted".to_owned(), Value::from(true))));
@@ -229,7 +283,7 @@ mod tests {
     fn a_highlighted_place_is_found_too() {
         let places = Places::default();
         let rynek = Place::new(lon_lat(17.0321, 51.1101), "Rynek");
-        places.show(std::slice::from_ref(&rynek), None, &[rynek.id]);
+        places.show(std::slice::from_ref(&rynek), &[], None, &[rynek.id]);
 
         assert_eq!(
             at(&mut drawn(&places), rynek.position, 16.0),
@@ -246,7 +300,7 @@ mod tests {
     fn a_place_is_found_where_it_is_drawn() {
         let places = Places::default();
         let rynek = Place::new(lon_lat(17.0321, 51.1101), "Rynek");
-        places.show(std::slice::from_ref(&rynek), None, &[]);
+        places.show(std::slice::from_ref(&rynek), &[], None, &[]);
 
         assert_eq!(
             at(&mut drawn(&places), rynek.position, 16.0),
@@ -259,11 +313,48 @@ mod tests {
     #[test]
     fn the_place_being_added_is_not_found() {
         let places = Places::default();
-        places.show(&[], Some(lon_lat(17.0321, 51.1101)), &[]);
+        places.show(&[], &[], Some(lon_lat(17.0321, 51.1101)), &[]);
 
         assert_eq!(
             at(&mut drawn(&places), lon_lat(17.0321, 51.1101), 16.0),
             None
         );
+    }
+
+    fn tatry() -> Trip {
+        Trip {
+            photos: vec!["2025/Tatry/1.jpg".to_owned()],
+            position: lon_lat(20.07, 49.20),
+            first: "2025-07-12T10:00:00".parse().unwrap(),
+            last: "2025-07-15T18:00:00".parse().unwrap(),
+            name: Some("Tatry".to_owned()),
+        }
+    }
+
+    #[test]
+    fn a_trip_is_shown_with_its_name_after_the_places() {
+        let places = Places::default();
+        let rynek = Place::new(lon_lat(17.0321, 51.1101), "Rynek");
+
+        places.show(&[rynek], &[tatry()], None, &[]);
+
+        let shown = shown(&places);
+        assert_eq!(shown.len(), 2);
+        assert_eq!(
+            shown[1],
+            [
+                ("name".to_owned(), Value::from("Tatry")),
+                ("trip".to_owned(), Value::from(true)),
+            ]
+        );
+    }
+
+    /// It is not in the journal yet, so there is nothing to open.
+    #[test]
+    fn a_trip_is_not_found() {
+        let places = Places::default();
+        places.show(&[], &[tatry()], None, &[]);
+
+        assert_eq!(at(&mut drawn(&places), tatry().position, 16.0), None);
     }
 }
