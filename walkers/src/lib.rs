@@ -41,6 +41,8 @@ mod expression;
 mod position;
 mod projection;
 #[cfg(feature = "vector")]
+mod query;
+#[cfg(feature = "vector")]
 mod render;
 pub mod sources;
 mod styled_sources;

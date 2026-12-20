@@ -6,11 +6,9 @@ pub(crate) mod grid;
 pub(crate) mod heights;
 pub(crate) mod http;
 #[cfg(feature = "mvt")]
-mod mvt;
+pub(crate) mod mvt;
 #[cfg(feature = "pmtiles")]
 pub(crate) mod pmtiles;
-#[cfg(feature = "vector")]
-pub(crate) mod query;
 pub(crate) mod source;
 pub(crate) mod styling;
 

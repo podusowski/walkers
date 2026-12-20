@@ -3,22 +3,25 @@
 use std::{cmp::Reverse, collections::HashMap, sync::Arc};
 
 use emath::{Rect, TSTransform, pos2};
-use geo::{Contains as _, Distance as _, Euclidean, MapCoords as _};
+use geo::{Contains as _, CoordNum, Distance as _, Euclidean, MapCoords as _};
 use geo_types::{LineString, Point, Polygon};
+use rstar::AABB;
 
-use super::{
-    TileId,
-    apply_style::{Decoded, decode},
-    grid::{TILE_SIZE, tile_id_at, total_pixels, total_tiles},
-    interpolate_from_lower_zoom,
-};
 use crate::{
     Feature, FoundFeature, MercatorProjection, Pixels, Position, Projection as _, SourceData,
     Style, StyleLayer, TileData, TiledSource,
     expression::Context,
     geo_types::Coord,
-    render::{Geometry, symbol::tessellate_icons},
+    render::{self, Geometry, symbol::tessellate_icons},
     style::{Filter, Layout, SourceLayer},
+    styled_sources::Kind,
+    tiles::{
+        LABEL_MARGIN, TileId,
+        apply_style::{Decoded, decode},
+        grid::{TILE_SIZE, style_zoom, tile_id_at, total_pixels, total_tiles},
+        interpolate_from_lower_zoom,
+    },
+    untiled::Untiled,
 };
 
 /// How far from what is drawn, in points, a position still hits it.
@@ -46,13 +49,16 @@ type IconAreas = HashMap<String, Rect>;
 /// source comes with its name, and the indices of the style's layers drawing from it.
 pub(crate) fn features_at<'a>(
     style: &Style,
-    sources: impl IntoIterator<Item = (&'a str, &'a mut dyn TiledSource, Vec<usize>)>,
+    sources: impl IntoIterator<Item = (&'a str, &'a mut Kind, Vec<usize>)>,
     position: Position,
     zoom: f64,
 ) -> Vec<FoundFeature> {
     let mut found: Vec<(Hit, FoundFeature)> = sources
         .into_iter()
-        .flat_map(|(name, source, layers)| in_source(source, name, style, &layers, position, zoom))
+        .flat_map(|(name, source, layers)| match source {
+            Kind::Tiled(source) => in_tiles(source.as_mut(), name, style, &layers, position, zoom),
+            Kind::Untiled(source) => in_untiled(source, name, style, &layers, position, zoom),
+        })
         .collect();
 
     // Stable, so that of those drawn by the same layer, the ones drawn later stay first.
@@ -63,7 +69,7 @@ pub(crate) fn features_at<'a>(
 /// Features of the tile under `position`, which `layers` of the style draw there, with the map at
 /// `zoom`. The source is called `name`. Within a tile, those drawn later come first. A tile the
 /// source does not have ready gives none.
-fn in_source(
+fn in_tiles(
     source: &mut dyn TiledSource,
     name: &str,
     style: &Style,
@@ -106,7 +112,7 @@ fn in_source(
                     source_layer: layer.name.clone(),
                     feature: Feature {
                         geometry: in_lon_lat(
-                            &nearest_part(geometry, &probe.at),
+                            &nearest_part(geometry, &probe.at, geometry),
                             tile_id,
                             tile_size,
                         ),
@@ -115,6 +121,70 @@ fn in_source(
                 };
                 found.push((hit, feature));
             }
+        }
+    }
+    found
+}
+
+/// Features of the untiled source, which `layers` of the style draw at `position`, with the map at
+/// `zoom`. The source is called `name`. Those drawn later come first.
+fn in_untiled(
+    source: &mut Untiled,
+    name: &str,
+    style: &Style,
+    layers: &[usize],
+    position: Position,
+    zoom: f64,
+) -> Vec<(Hit, FoundFeature)> {
+    let (Some(&first), Some(&last)) = (layers.first(), layers.last()) else {
+        return Vec::new();
+    };
+
+    // Untiled data is styled in points on the screen. Here, the position is at (0, 0).
+    let center = MercatorProjection.project(position, zoom);
+    let probe = Probe {
+        at: Point::new(0., 0.),
+        tolerance: TOLERANCE,
+    };
+    let style_zoom = style_zoom(zoom);
+    let icons = icon_areas(style, style_zoom, 1.0);
+
+    let corner = |offset: f64| {
+        let corner = MercatorProjection
+            .unproject(Pixels::new(center.x() + offset, center.y() + offset), zoom);
+        [corner.x(), corner.y()]
+    };
+    let margin = LABEL_MARGIN as f64;
+    let area = AABB::from_corners(corner(-margin), corner(margin));
+
+    let mut found = Vec::new();
+    for (layer, feature) in source
+        .features_within(style, first..last + 1, area)
+        .into_iter()
+        .rev()
+    {
+        let geometry = feature.geometry.map_coords(|coord| {
+            let pixels = MercatorProjection.project(Position::new(coord.x, coord.y), zoom);
+            Coord {
+                x: (pixels.x() - center.x()) as f32,
+                y: (pixels.y() - center.y()) as f32,
+            }
+        });
+        let context = Context::new(
+            render::geometry_type_to_str(&geometry).to_owned(),
+            feature.properties.clone(),
+            style_zoom,
+        );
+        if let Some(hit) = hit(style, &icons, layers, layer, (&geometry, &context), &probe) {
+            let feature = FoundFeature {
+                source: name.to_owned(),
+                source_layer: layer.to_owned(),
+                feature: Feature {
+                    geometry: nearest_part(&geometry, &probe.at, &feature.geometry),
+                    properties: feature.properties.clone(),
+                },
+            };
+            found.push((hit, feature));
         }
     }
     found
@@ -291,25 +361,30 @@ fn labelled(
     }
 }
 
-/// The part of a multi-geometry nearest to `point`, and any other geometry as it is. Tiles merge
-/// features with the same properties into one, such as all buildings of the same height.
-fn nearest_part(geometry: &Geometry<f32>, point: &Point<f32>) -> Geometry<f32> {
-    fn nearest<T: Clone>(parts: &[T], distance: impl Fn(&T) -> f32) -> Option<T> {
-        parts
-            .iter()
-            .min_by(|a, b| distance(a).total_cmp(&distance(b)))
-            .cloned()
+/// The part of a multi-geometry nearest to `point`, and any other geometry as it is. `pixels` is
+/// the same geometry, in the pixels `point` is in. Tiles merge features with the same properties
+/// into one, such as all buildings of the same height.
+fn nearest_part<T: CoordNum>(
+    pixels: &Geometry<f32>,
+    point: &Point<f32>,
+    geometry: &Geometry<T>,
+) -> Geometry<T> {
+    fn nearest<P>(parts: &[P], distance: impl Fn(&P) -> f32) -> Option<usize> {
+        (0..parts.len()).min_by(|&a, &b| distance(&parts[a]).total_cmp(&distance(&parts[b])))
     }
 
-    let part = match geometry {
-        Geometry::MultiPoint(points) => {
-            nearest(&points.0, |part| Euclidean.distance(point, part)).map(Geometry::Point)
+    let part = match (pixels, geometry) {
+        (Geometry::MultiPoint(pixels), Geometry::MultiPoint(parts)) => {
+            nearest(&pixels.0, |part| Euclidean.distance(point, part))
+                .map(|index| Geometry::Point(parts.0[index]))
         }
-        Geometry::MultiLineString(lines) => {
-            nearest(&lines.0, |part| Euclidean.distance(point, part)).map(Geometry::LineString)
+        (Geometry::MultiLineString(pixels), Geometry::MultiLineString(parts)) => {
+            nearest(&pixels.0, |part| Euclidean.distance(point, part))
+                .map(|index| Geometry::LineString(parts.0[index].clone()))
         }
-        Geometry::MultiPolygon(polygons) => {
-            nearest(&polygons.0, |part| Euclidean.distance(point, part)).map(Geometry::Polygon)
+        (Geometry::MultiPolygon(pixels), Geometry::MultiPolygon(parts)) => {
+            nearest(&pixels.0, |part| Euclidean.distance(point, part))
+                .map(|index| Geometry::Polygon(parts.0[index].clone()))
         }
         _ => None,
     };
@@ -576,6 +651,151 @@ mod tests {
         );
     }
 
+    /// Features found in an untiled source.
+    mod untiled {
+        use super::super::*;
+        use crate::{FeatureLayer, MemorySource, StyledSources};
+
+        const ZOOM: f64 = 15.0;
+
+        fn rynek() -> Position {
+            Position::new(17.0321, 51.1101)
+        }
+
+        /// `position`, moved right by `x` and down by `y` points on the screen.
+        fn moved(position: Position, x: f64, y: f64) -> Position {
+            let pixels = MercatorProjection.project(position, ZOOM);
+            MercatorProjection.unproject(Pixels::new(pixels.x() + x, pixels.y() + y), ZOOM)
+        }
+
+        fn place(position: Position, name: &str) -> Feature {
+            Feature::new(position).with_property("name", name)
+        }
+
+        /// Names of places, as text, and areas, filled.
+        fn places(source: MemorySource) -> StyledSources {
+            let style: Style = serde_json::from_value(serde_json::json!({
+                "layers": [
+                    {
+                        "type": "fill",
+                        "source-layer": "areas",
+                        "paint": { "fill-color": "#808080" }
+                    },
+                    {
+                        "type": "symbol",
+                        "source-layer": "places",
+                        "layout": { "text-field": ["get", "name"] }
+                    }
+                ]
+            }))
+            .unwrap();
+            StyledSources::new(style, egui::Context::default()).with_source("journal", source)
+        }
+
+        fn names(found: &[FoundFeature]) -> Vec<&crate::Value> {
+            found
+                .iter()
+                .map(|found| &found.feature.properties["name"])
+                .collect()
+        }
+
+        #[test]
+        fn a_feature_is_found_as_it_is() {
+            let feature = place(rynek(), "Rynek");
+            let source =
+                MemorySource::new(vec![FeatureLayer::new("places", vec![feature.clone()])]);
+
+            assert_eq!(
+                places(source).features_at(rynek(), ZOOM),
+                [FoundFeature {
+                    source: "journal".to_owned(),
+                    source_layer: "places".to_owned(),
+                    feature,
+                }]
+            );
+        }
+
+        #[test]
+        fn a_feature_is_found_within_the_tolerance_only() {
+            let source = MemorySource::new(vec![FeatureLayer::new(
+                "places",
+                vec![place(rynek(), "Rynek")],
+            )]);
+            let mut places = places(source);
+
+            assert_eq!(places.features_at(moved(rynek(), 5.0, 0.0), ZOOM).len(), 1);
+            assert!(
+                places
+                    .features_at(moved(rynek(), 7.0, 0.0), ZOOM)
+                    .is_empty()
+            );
+        }
+
+        #[test]
+        fn an_area_is_found_far_from_its_corners() {
+            let corner = |x, y| moved(rynek(), x, y);
+            let area = Polygon::new(
+                LineString::from(vec![
+                    corner(-1000., -1000.),
+                    corner(1000., -1000.),
+                    corner(1000., 1000.),
+                    corner(-1000., 1000.),
+                    corner(-1000., -1000.),
+                ]),
+                Vec::new(),
+            );
+            let source = MemorySource::new(vec![FeatureLayer::new(
+                "areas",
+                vec![Feature::new(area).with_property("name", "Wrocław")],
+            )]);
+
+            assert_eq!(
+                names(&places(source).features_at(rynek(), ZOOM)),
+                [&crate::Value::from("Wrocław")]
+            );
+        }
+
+        #[test]
+        fn of_features_drawn_by_the_same_layer_the_last_drawn_is_first() {
+            let source = MemorySource::new(vec![FeatureLayer::new(
+                "places",
+                vec![place(rynek(), "Rynek"), place(rynek(), "Ratusz")],
+            )]);
+
+            assert_eq!(
+                names(&places(source).features_at(rynek(), ZOOM)),
+                [&crate::Value::from("Ratusz"), &crate::Value::from("Rynek")]
+            );
+        }
+
+        #[test]
+        fn only_the_part_of_a_multi_point_under_the_position_is_found() {
+            let far = moved(rynek(), 100.0, 0.0);
+            let both = geo_types::MultiPoint::new(vec![far, rynek()]);
+            let source = MemorySource::new(vec![FeatureLayer::new(
+                "places",
+                vec![Feature::new(both).with_property("name", "Rynek")],
+            )]);
+
+            let found = places(source).features_at(rynek(), ZOOM);
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0].feature.geometry, Geometry::Point(rynek()));
+        }
+
+        #[test]
+        fn new_data_of_a_source_is_found() {
+            let source = MemorySource::new(vec![FeatureLayer::new("places", Vec::new())]);
+            let mut places = places(source.clone());
+            assert!(places.features_at(rynek(), ZOOM).is_empty());
+
+            source.set(vec![FeatureLayer::new(
+                "places",
+                vec![place(rynek(), "Rynek")],
+            )]);
+            assert_eq!(places.features_at(rynek(), ZOOM).len(), 1);
+        }
+    }
+
     /// Features found in a whole tile, through a source.
     #[cfg(feature = "mvt")]
     mod tiled {
@@ -597,7 +817,7 @@ mod tests {
         impl Wroclaw {
             fn data() -> bytes::Bytes {
                 bytes::Bytes::from_static(include_bytes!(
-                    "../../benches/wroclaw-14-8967-5477-openmaptiles.mvt"
+                    "../benches/wroclaw-14-8967-5477-openmaptiles.mvt"
                 ))
             }
         }
@@ -676,7 +896,7 @@ mod tests {
         /// Names of the points of interest found at `position`, with the map at `zoom`.
         fn names_at(source: &mut Wroclaw, position: Position, zoom: f64) -> Vec<Value> {
             let style = poi_names();
-            in_source(source, "openmaptiles", &style, &[0], position, zoom)
+            in_tiles(source, "openmaptiles", &style, &[0], position, zoom)
                 .into_iter()
                 .map(|(_, found)| {
                     assert_eq!(found.source_layer, "poi");
@@ -751,7 +971,7 @@ mod tests {
             };
             let style = poi_names();
 
-            let found = in_source(&mut source, "openmaptiles", &style, &[0], position, 15.0);
+            let found = in_tiles(&mut source, "openmaptiles", &style, &[0], position, 15.0);
             let nearest = found
                 .iter()
                 .filter_map(|(_, found)| only_point(&found.feature.geometry))
@@ -814,6 +1034,50 @@ mod tests {
             assert!(ranks.iter().any(|rank| *rank > 0), "only labels were found");
         }
 
+        /// An app's places drawn over the map come before the map's own labels.
+        #[test]
+        fn an_untiled_source_drawn_over_a_tiled_one_comes_first() {
+            let (name, position) = named_poi();
+            let style: Style = serde_json::from_value(serde_json::json!({
+                "layers": [
+                    {
+                        "type": "symbol",
+                        "source": "openmaptiles",
+                        "source-layer": "poi",
+                        "layout": { "text-field": ["get", "name"] }
+                    },
+                    {
+                        "type": "symbol",
+                        "source": "journal",
+                        "source-layer": "places",
+                        "layout": { "text-field": ["get", "name"] }
+                    }
+                ]
+            }))
+            .unwrap();
+            let place = Feature::new(position).with_property("name", "Mine");
+            let journal =
+                crate::MemorySource::new(vec![crate::FeatureLayer::new("places", vec![place])]);
+            let mut styled = crate::StyledSources::new(style, egui::Context::default())
+                .with_tiled_source(
+                    "openmaptiles",
+                    Wroclaw {
+                        tile_size: 512,
+                        max_zoom: 14,
+                    },
+                )
+                .with_source("journal", journal);
+
+            let found = styled.features_at(position, 15.0);
+            let sources: Vec<&str> = found.iter().map(|found| found.source.as_str()).collect();
+            assert_eq!(sources.first(), Some(&"journal"));
+            assert!(
+                found
+                    .iter()
+                    .any(|found| found.feature.properties.get("name") == Some(&name))
+            );
+        }
+
         /// Its tiles never arrive.
         struct Loading;
 
@@ -869,7 +1133,7 @@ mod tests {
             };
             let position = Position::new(inside.x(), inside.y());
 
-            let found = in_source(&mut source, "openmaptiles", &style, &[0], position, 15.0);
+            let found = in_tiles(&mut source, "openmaptiles", &style, &[0], position, 15.0);
             let geometries: Vec<_> = found
                 .into_iter()
                 .map(|(_, found)| found.feature.geometry)
@@ -888,7 +1152,7 @@ mod tests {
         fn a_tile_which_is_not_ready_has_nothing() {
             let (_, position) = named_poi();
             let style = poi_names();
-            assert!(in_source(&mut Loading, "loading", &style, &[0], position, 15.0).is_empty());
+            assert!(in_tiles(&mut Loading, "loading", &style, &[0], position, 15.0).is_empty());
         }
     }
 }

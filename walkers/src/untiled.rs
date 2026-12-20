@@ -10,7 +10,7 @@ use rstar::{
 };
 
 use crate::{
-    Canvas, Drawables, Position, Projector, Source, SourceData, Style,
+    Canvas, Drawables, Feature, Position, Projector, Source, SourceData, Style,
     expression::Context,
     geo_types::Coord,
     render,
@@ -61,39 +61,16 @@ impl Untiled {
         style: &Style,
         layers: Range<usize>,
     ) {
-        let Indexed { data, bounds } = self.indexed();
-        let SourceData::Features(feature_layers) = &**data else {
-            return;
-        };
-
         let map_rect = projector.map_rect();
         let origin = map_rect.min.to_vec2();
         let offset = grid::zoom_offset(STYLED_AS_TILE_SIZE);
         let zoom = grid::style_zoom(projector.zoom());
 
-        let needed: Vec<bool> = feature_layers
-            .iter()
-            .map(|layer| draws_from(style, layers.clone(), &layer.name))
-            .collect();
+        let area = visible(projector, map_rect.expand(LABEL_MARGIN));
 
-        // Looked up by where they are, but drawn in their order.
-        let mut found: Vec<(usize, usize)> = bounds
-            .locate_in_envelope_intersecting(visible(projector, map_rect.expand(LABEL_MARGIN)))
-            .map(|entry| entry.data)
-            .filter(|(layer, _)| needed[*layer])
-            .collect();
-        found.sort_unstable();
-
-        let mut decoded: Vec<DecodedLayer> = feature_layers
-            .iter()
-            .map(|layer| DecodedLayer {
-                name: layer.name.clone(),
-                features: Vec::new(),
-            })
-            .collect();
-
-        for (layer, feature) in found {
-            let feature = &feature_layers[layer].features[feature];
+        // In the order they are drawn, so those of a layer come one after another.
+        let mut decoded: Vec<DecodedLayer> = Vec::new();
+        for (layer, feature) in self.features_within(style, layers.clone(), area) {
             let geometry = feature.geometry.map_coords(|coord| {
                 let pixels = projector.project(Position::new(coord.x, coord.y)) - origin;
                 Coord {
@@ -106,7 +83,13 @@ impl Untiled {
                 feature.properties.clone(),
                 zoom,
             );
-            decoded[layer].features.push((geometry, context));
+            match decoded.last_mut() {
+                Some(last) if last.name == layer => last.features.push((geometry, context)),
+                _ => decoded.push(DecodedLayer {
+                    name: layer.to_owned(),
+                    features: vec![(geometry, context)],
+                }),
+            }
         }
 
         let extent = map_rect.width().max(map_rect.height()).ceil() as u32;
@@ -123,6 +106,40 @@ impl Untiled {
         {
             canvas.add_symbol(z_order.combine(symbol.layer), symbol);
         }
+    }
+
+    /// Features within `area`, of the layers which `layers` of the style draw, in the order they are
+    /// drawn. Each comes with the name of its layer.
+    pub fn features_within(
+        &mut self,
+        style: &Style,
+        layers: Range<usize>,
+        area: AABB<[f64; 2]>,
+    ) -> Vec<(&str, &Feature)> {
+        let Indexed { data, bounds } = self.indexed();
+        let SourceData::Features(feature_layers) = &**data else {
+            return Vec::new();
+        };
+        let needed: Vec<bool> = feature_layers
+            .iter()
+            .map(|layer| draws_from(style, layers.clone(), &layer.name))
+            .collect();
+
+        // Looked up by where they are, but drawn in their order.
+        let mut found: Vec<(usize, usize)> = bounds
+            .locate_in_envelope_intersecting(area)
+            .map(|entry| entry.data)
+            .filter(|(layer, _)| needed[*layer])
+            .collect();
+        found.sort_unstable();
+
+        found
+            .into_iter()
+            .map(|(layer, feature)| {
+                let layer = &feature_layers[layer];
+                (layer.name.as_str(), &layer.features[feature])
+            })
+            .collect()
     }
 
     /// The source's data, indexed again if it has changed.

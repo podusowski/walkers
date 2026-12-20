@@ -26,7 +26,7 @@ position inside `show`, and the map is asked about it afterwards. The zoom comes
 {{#include ../../demos/src/whats_here.rs:ui}}
 ```
 
-Only tiled sources are looked at for now, and only the tiles they already have.
+Tiled sources give only what is in the tiles they already have.
 
 ## Highlighting
 
