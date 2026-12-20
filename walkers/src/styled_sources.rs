@@ -2,12 +2,16 @@ use std::{ops::Range, sync::Arc};
 
 use egui::Context;
 
-#[cfg(feature = "vector")]
-use crate::untiled::Untiled;
 use crate::{
     Canvas, Layer, Projector, Stats, Style, TilePiece, TiledSource,
     sources::Attribution,
     tiles::{TileId, draw_tiles_with, styling::Styling},
+};
+#[cfg(feature = "vector")]
+use crate::{
+    Drawables, StyleLayer,
+    tiles::{apply_style::background, grid::style_zoom},
+    untiled::Untiled,
 };
 
 /// A [`Style`] drawn from named sources. It must persist between frames.
@@ -150,6 +154,17 @@ impl Layer for &mut StyledSources {
         let consecutive_layers =
             consecutive_layers.get_or_insert_with(|| consecutive_layers_of(style, sources));
 
+        // Under everything, so that it shows where tiles are still loading.
+        #[cfg(feature = "vector")]
+        if let Some(paint) = style.background() {
+            let zoom = style_zoom(projector.zoom());
+            canvas.add_drawables(Drawables::new(vec![background(
+                paint,
+                zoom,
+                projector.map_rect(),
+            )]));
+        }
+
         // One after another, so that a layer of one source can go between layers of another.
         for (index, layers) in consecutive_layers.iter() {
             match &mut sources[*index].1 {
@@ -168,6 +183,15 @@ impl Layer for &mut StyledSources {
 }
 
 fn consecutive_layers_of(style: &Style, sources: &[NamedSource]) -> Vec<ConsecutiveLayers> {
+    #[cfg(feature = "vector")]
+    for (index, layer) in style.layers.iter().enumerate().skip(1) {
+        if matches!(layer, StyleLayer::Background { .. }) {
+            log::warn!(
+                "Style layer {index} is a background, which only the first layer can be. Skipping."
+            );
+        }
+    }
+
     let names: Vec<&str> = sources.iter().map(|(name, _)| name.as_str()).collect();
     consecutive_layers(style, &names)
 }
@@ -190,10 +214,6 @@ fn consecutive_layers(style: &Style, sources: &[&str]) -> Vec<ConsecutiveLayers>
 
     let mut consecutive: Vec<(usize, Range<usize>, Option<Drawn>)> = Vec::new();
 
-    // Layers naming no source, such as a background, draw from the one before them. Those before
-    // any other go with the first ones.
-    let mut leading = None;
-
     for (index, (layer_source, drawn)) in layer_sources.enumerate() {
         let source = match layer_source {
             _ if single => 0,
@@ -206,12 +226,11 @@ fn consecutive_layers(style: &Style, sources: &[&str]) -> Vec<ConsecutiveLayers>
                     continue;
                 }
             },
+            // Layers naming no source draw from the one before them. A background, which names no
+            // source, is drawn apart from them anyway.
             None => match consecutive.last() {
                 Some((source, _, _)) => *source,
-                None => {
-                    leading.get_or_insert(index);
-                    continue;
-                }
+                None => continue,
             },
         };
 
@@ -224,7 +243,7 @@ fn consecutive_layers(style: &Style, sources: &[&str]) -> Vec<ConsecutiveLayers>
                 layers.end += 1;
                 *last_drawn = last_drawn.or(drawn);
             }
-            _ => consecutive.push((source, leading.take().unwrap_or(index)..index + 1, drawn)),
+            _ => consecutive.push((source, index..index + 1, drawn)),
         }
     }
 
@@ -291,15 +310,10 @@ mod tests {
         );
     }
 
-    /// Background layers, as those of MapLibre's styles, name no source.
     #[test]
     fn layers_naming_no_source_draw_from_the_one_before_them() {
-        let background = StyleLayer::Background {
-            source: None,
-            paint: Default::default(),
-        };
         let style = style(vec![
-            background,
+            StyleLayer::FillExtrusion,
             raster("a"),
             StyleLayer::FillExtrusion,
             raster("a"),
@@ -307,7 +321,7 @@ mod tests {
         ]);
         assert_eq!(
             consecutive_layers(&style, &["a", "b"]),
-            [(0, 0..4), (1, 4..5)]
+            [(0, 1..4), (1, 4..5)]
         );
     }
 
@@ -494,6 +508,120 @@ mod tests {
             .map(|piece| piece.image.0.resolution()[0])
             .collect();
         assert_eq!(sizes, [1, 2, 1]);
+    }
+
+    /// Its tiles never arrive.
+    struct Loading;
+
+    impl TiledSource for Loading {
+        fn data(&mut self, _tile_id: crate::TileId) -> crate::TileData {
+            crate::TileData::Loading
+        }
+
+        fn attribution(&self) -> Attribution {
+            Fixed::new(1).attribution()
+        }
+    }
+
+    fn background(color: &str) -> StyleLayer {
+        serde_json::from_value(serde_json::json!({
+            "type": "background",
+            "paint": { "background-color": color },
+        }))
+        .unwrap()
+    }
+
+    /// Colors of the drawables on the canvas, in screen coordinates, as rectangles they cover.
+    fn fills_on(canvas: &Canvas) -> Vec<(emath::Rect, ecolor::Color32)> {
+        canvas
+            .items
+            .iter()
+            .flat_map(|item| match item {
+                crate::canvas::Item::Drawables(drawables) => drawables
+                    .drawables
+                    .iter()
+                    .filter_map(|drawable| match drawable {
+                        crate::Drawable::Fill(mesh) => Some((
+                            drawables.transform * drawable.bounds(),
+                            mesh.vertices[0].color,
+                        )),
+                        crate::Drawable::Lines(_) => None,
+                    })
+                    .collect(),
+                crate::canvas::Item::Raster(_) => Vec::new(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_background_fills_the_map_before_any_tile_arrives() {
+        let mut styled = StyledSources::new(
+            style(vec![background("#102030"), raster("a")]),
+            Context::default(),
+        )
+        .with_tiled_source("a", Loading);
+
+        let memory = memory_at(3.);
+        let canvas = draw_until(
+            &mut styled,
+            &projector_of(&memory, crate::lon_lat(0., 0.)),
+            1,
+        );
+
+        assert_eq!(
+            fills_on(&canvas),
+            [(
+                emath::Rect::from_min_size(emath::Pos2::ZERO, emath::Vec2::splat(256.)),
+                ecolor::Color32::from_rgb(0x10, 0x20, 0x30)
+            )]
+        );
+    }
+
+    #[test]
+    fn a_background_goes_under_raster_tiles() {
+        let mut styled = StyledSources::new(
+            style(vec![background("#102030"), raster("a")]),
+            Context::default(),
+        )
+        .with_tiled_source("a", Fixed::new(1));
+
+        let memory = memory_at(0.);
+        let canvas = draw_until(
+            &mut styled,
+            &projector_of(&memory, crate::lon_lat(0., 0.)),
+            2,
+        );
+
+        let kinds: Vec<&str> = canvas
+            .items
+            .iter()
+            .map(|item| match item {
+                crate::canvas::Item::Raster(_) => "raster",
+                crate::canvas::Item::Drawables(_) => "drawables",
+            })
+            .collect();
+        assert_eq!(kinds, ["drawables", "raster"]);
+    }
+
+    #[test]
+    fn a_background_after_the_first_layer_is_not_drawn() {
+        let mut styled = StyledSources::new(
+            style(vec![raster("a"), background("#102030")]),
+            Context::default(),
+        )
+        .with_tiled_source("a", Fixed::new(1));
+
+        let memory = memory_at(0.);
+        let canvas = draw_until(
+            &mut styled,
+            &projector_of(&memory, crate::lon_lat(0., 0.)),
+            1,
+        );
+
+        assert!(matches!(
+            &canvas.items[..],
+            [crate::canvas::Item::Raster(_)]
+        ));
     }
 
     #[test]

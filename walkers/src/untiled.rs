@@ -69,7 +69,7 @@ impl Untiled {
         let map_rect = projector.map_rect();
         let origin = map_rect.min.to_vec2();
         let offset = grid::zoom_offset(STYLED_AS_TILE_SIZE);
-        let zoom = (projector.zoom().round() as i32 - offset).clamp(0, u8::MAX as i32) as u8;
+        let zoom = grid::style_zoom(projector.zoom());
 
         let needed: Vec<bool> = feature_layers
             .iter()
