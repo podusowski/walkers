@@ -2,7 +2,7 @@
 
 use egui::{
     Align, Button, Color32, CornerRadius, Frame, Layout, Margin, RichText, ScrollArea, Sense,
-    Separator, Shape, Ui, vec2,
+    Separator, Shape, Ui, UiBuilder, vec2,
 };
 use jiff::civil::Date;
 use uuid::Uuid;
@@ -60,6 +60,9 @@ pub struct Picked {
     /// Home is to be set.
     pub set_home: bool,
 
+    /// The trip the photos tell of, by its place among them, is to open.
+    pub open_trip: Option<usize>,
+
     /// The trip the photos tell of, by its place among them, is to go into the journal.
     pub add_trip: Option<usize>,
 
@@ -73,6 +76,9 @@ pub struct FromPhotos<'a> {
 
     /// Not in the journal yet.
     pub trips: &'a [Trip],
+
+    /// The trip open, by its place among them.
+    pub open: Option<usize>,
 }
 
 /// The journal's places, by month, a button to add one unless `pinning` already, and what reading
@@ -131,7 +137,10 @@ pub fn show(
                 picked.set_home = ui.add_enabled(!pinning, set_home).clicked();
             } else {
                 for (index, trip) in photos.trips.iter().enumerate() {
-                    match suggestion(ui, trip, journal, thumbnails) {
+                    let open = photos.open == Some(index);
+                    let scroll = open && scroll_to_selected;
+                    match suggestion(ui, trip, journal, thumbnails, open, scroll) {
+                        Some(Answer::Open) => picked.open_trip = Some(index),
                         Some(Answer::Add) => picked.add_trip = Some(index),
                         Some(Answer::NotATrip) => picked.not_a_trip = Some(index),
                         None => {}
@@ -162,54 +171,87 @@ fn heading(ui: &mut Ui, text: &str) {
 
 /// What is to become of a trip the photos tell of.
 enum Answer {
+    Open,
     Add,
     NotATrip,
 }
 
 /// A trip the photos tell of: the day it started, its name, its days and some of its photos. It is
-/// dimmed, as it is not in the journal yet. Its buttons are not.
+/// dimmed, as it is not in the journal yet. Its buttons are not. It stands out while `open`, and is
+/// scrolled to if `scroll`.
 fn suggestion(
     ui: &mut Ui,
     trip: &Trip,
     journal: &Journal,
     thumbnails: &Thumbnails,
+    open: bool,
+    scroll: bool,
 ) -> Option<Answer> {
+    // Painted once it is known whether the suggestion is hovered.
+    let background = ui.painter().add(Shape::Noop);
+
     let mut answer = None;
-    Frame::new().inner_margin(Margin::same(6)).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.horizontal_top(|ui| {
-            ui.scope(|ui| {
-                ui.multiply_opacity(0.5);
-                day(ui, Some(trip.first.date()));
-            });
+    // Under the buttons, which take their own clicks.
+    let card = UiBuilder::new().sense(Sense::click());
+    let response = ui
+        .scope_builder(card, |ui| {
+            Frame::new().inner_margin(Margin::same(6)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_top(|ui| {
+                    ui.scope(|ui| {
+                        ui.multiply_opacity(0.5);
+                        day(ui, Some(trip.first.date()));
+                    });
 
-            ui.vertical(|ui| {
-                ui.scope(|ui| {
-                    ui.multiply_opacity(0.5);
-                    let name = trip.name.as_deref().unwrap_or("Away from home");
-                    ui.label(RichText::new(name).size(15.).strong());
-                    let count = match trip.photos.len() {
-                        1 => "1 photo".to_owned(),
-                        count => format!("{count} photos"),
-                    };
-                    ui.weak(format!(
-                        "{} · {count}",
-                        days(trip.first.date(), trip.last.date())
-                    ));
-                    photos(ui, &trip.photos, journal, thumbnails);
-                });
+                    ui.vertical(|ui| {
+                        ui.scope(|ui| {
+                            ui.multiply_opacity(0.5);
+                            let name = trip.name.as_deref().unwrap_or("Away from home");
+                            ui.label(RichText::new(name).size(15.).strong());
+                            let count = match trip.photos.len() {
+                                1 => "1 photo".to_owned(),
+                                count => format!("{count} photos"),
+                            };
+                            ui.weak(format!(
+                                "{} · {count}",
+                                days(trip.first.date(), trip.last.date())
+                            ));
+                            photos(ui, &trip.photos, journal, thumbnails);
+                        });
 
-                ui.horizontal(|ui| {
-                    if ui.button("Add to journal").clicked() {
-                        answer = Some(Answer::Add);
-                    }
-                    if ui.button("Not a trip").clicked() {
-                        answer = Some(Answer::NotATrip);
-                    }
+                        ui.horizontal(|ui| {
+                            if ui.button("Add to journal").clicked() {
+                                answer = Some(Answer::Add);
+                            }
+                            if ui.button("Not a trip").clicked() {
+                                answer = Some(Answer::NotATrip);
+                            }
+                        });
+                    });
                 });
             });
-        });
-    });
+        })
+        .response;
+
+    if response.clicked() {
+        answer = Some(Answer::Open);
+    }
+    if scroll {
+        response.scroll_to_me(Some(Align::Center));
+    }
+
+    let visuals = ui.visuals();
+    let fill = if open {
+        visuals.selection.bg_fill
+    } else if response.hovered() {
+        visuals.widgets.hovered.weak_bg_fill
+    } else {
+        Color32::TRANSPARENT
+    };
+    ui.painter().set(
+        background,
+        Shape::rect_filled(response.rect, CornerRadius::same(4), fill),
+    );
     answer
 }
 

@@ -6,7 +6,7 @@ use jiff::SignedDuration;
 use jiff::civil::DateTime;
 use walkers::Position;
 
-use crate::journal::Journal;
+use crate::journal::{Journal, Place};
 use crate::scan::Shot;
 
 /// How far from home a photo is taken away from it, in kilometres.
@@ -32,6 +32,21 @@ pub struct Trip {
 
     /// Of the folder most of its photos are in, unless that tells nothing, like a year.
     pub name: Option<String>,
+}
+
+impl Trip {
+    /// A place visited on the trip's first day, with its photos.
+    pub fn place(&self) -> Place {
+        let mut place = Place::new(self.position, self.name.clone().unwrap_or_default());
+        place.date = Some(self.first.date());
+        place.photos = self.photos.clone();
+        place
+    }
+
+    /// When its first and its last photo were taken.
+    pub fn span(&self) -> [DateTime; 2] {
+        [self.first, self.last]
+    }
 }
 
 /// The trips in `shots` away from the journal's home, newest first. Photos already in one of its

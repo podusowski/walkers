@@ -44,8 +44,8 @@ impl Places {
         pending: Option<Position>,
         highlighted: &[Uuid],
     ) {
-        let trips = trips.iter().map(|trip| {
-            let feature = Feature::new(trip.position).with_property("trip", true);
+        let trips = trips.iter().enumerate().map(|(index, trip)| {
+            let feature = Feature::new(trip.position).with_property("trip", index);
             match &trip.name {
                 Some(name) => feature.with_property("name", name.as_str()),
                 None => feature,
@@ -79,14 +79,31 @@ impl Places {
     }
 }
 
-/// Id of the topmost place which `basemap` draws at `position`, with the map at `zoom`. The place
-/// being added has none.
-pub fn at(basemap: &mut StyledSources, position: Position, zoom: f64) -> Option<Uuid> {
+/// What is drawn on the map, and can be clicked.
+#[derive(Debug, PartialEq)]
+pub enum Marker {
+    /// A place of the journal, by its id.
+    Place(Uuid),
+
+    /// A trip the photos tell of, by its place among them.
+    Trip(usize),
+}
+
+/// The topmost marker which `basemap` draws at `position`, with the map at `zoom`. The place being
+/// added has none.
+pub fn at(basemap: &mut StyledSources, position: Position, zoom: f64) -> Option<Marker> {
     basemap
         .features_at(position, zoom)
         .into_iter()
         .filter(|found| found.source == PLACES)
-        .find_map(|found| Uuid::parse_str(found.feature.properties.get("id")?.as_str()?).ok())
+        .find_map(|found| {
+            let properties = &found.feature.properties;
+            if let Some(index) = properties.get("trip") {
+                return Some(Marker::Trip(index.as_u64()? as usize));
+            }
+            let id = Uuid::parse_str(properties.get("id")?.as_str()?).ok()?;
+            Some(Marker::Place(id))
+        })
 }
 
 /// Last in the style, so that they are placed before the basemap's labels.
@@ -287,7 +304,7 @@ mod tests {
 
         assert_eq!(
             at(&mut drawn(&places), rynek.position, 16.0),
-            Some(rynek.id)
+            Some(Marker::Place(rynek.id))
         );
     }
 
@@ -304,7 +321,7 @@ mod tests {
 
         assert_eq!(
             at(&mut drawn(&places), rynek.position, 16.0),
-            Some(rynek.id)
+            Some(Marker::Place(rynek.id))
         );
         assert_eq!(at(&mut drawn(&places), lon_lat(17.0, 51.0), 16.0), None);
     }
@@ -344,17 +361,20 @@ mod tests {
             shown[1],
             [
                 ("name".to_owned(), Value::from("Tatry")),
-                ("trip".to_owned(), Value::from(true)),
+                ("trip".to_owned(), Value::from(0)),
             ]
         );
     }
 
-    /// It is not in the journal yet, so there is nothing to open.
     #[test]
-    fn a_trip_is_not_found() {
+    fn a_trip_is_found_by_its_place_among_the_trips() {
         let places = Places::default();
-        places.show(&[], &[tatry()], None, &[]);
+        let rynek = Place::new(lon_lat(17.0321, 51.1101), "Rynek");
+        places.show(&[rynek], &[tatry()], None, &[]);
 
-        assert_eq!(at(&mut drawn(&places), tatry().position, 16.0), None);
+        assert_eq!(
+            at(&mut drawn(&places), tatry().position, 16.0),
+            Some(Marker::Trip(0))
+        );
     }
 }
