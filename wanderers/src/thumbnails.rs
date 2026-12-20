@@ -74,10 +74,16 @@ impl Thumbnails {
     }
 }
 
-/// The photo at `path` fit in a square, or a sign that it is still being made or cannot be. A
-/// chosen one is outlined.
-pub fn tile(ui: &mut Ui, thumbnails: &Thumbnails, path: &Path, chosen: bool) -> Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(TILE), Sense::click());
+/// The photo at `path` fit in a square `side` points wide, or a sign that it is still being made
+/// or cannot be. A chosen one is outlined.
+pub fn tile(
+    ui: &mut Ui,
+    thumbnails: &Thumbnails,
+    path: &Path,
+    side: f32,
+    chosen: bool,
+) -> Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), Sense::click());
 
     // Made only once scrolled into view, so that a big folder does not make all of them at once.
     if !ui.is_rect_visible(rect) {
@@ -93,14 +99,14 @@ pub fn tile(ui: &mut Ui, thumbnails: &Thumbnails, path: &Path, chosen: bool) -> 
             let scale = (rect.width() / size.x).min(rect.height() / size.y);
             Image::new(&texture).paint_at(ui, Rect::from_center_size(rect.center(), size * scale));
         }
-        Thumbnail::Making => Spinner::new().paint_at(ui, rect.shrink(TILE / 3.)),
+        Thumbnail::Making => Spinner::new().paint_at(ui, rect.shrink(side / 3.)),
         Thumbnail::Failed(error) => {
             hover = format!("{hover}\n{error}");
             ui.painter().text(
                 rect.center(),
                 Align2::CENTER_CENTER,
                 "⚠",
-                FontId::proportional(TILE / 4.),
+                FontId::proportional(side / 4.),
                 ui.visuals().warn_fg_color,
             );
         }

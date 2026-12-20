@@ -14,6 +14,7 @@ const PLACES: &str = "places";
 /// Names of the icons, kept apart from those of the basemaps' styles.
 const PLACE: &str = "journal_place";
 const PENDING: &str = "journal_pending";
+const HIGHLIGHTED: &str = "journal_highlighted";
 
 /// The places, and the new one being added, as features. Clones share them.
 #[derive(Clone)]
@@ -30,14 +31,20 @@ impl Default for Places {
 }
 
 impl Places {
-    /// Draw `places` from now on, and the new one being added at `pending`.
-    pub fn show(&self, places: &[Place], pending: Option<Position>) {
+    /// Draw `places` from now on, and the new one being added at `pending`. The `highlighted`
+    /// ones stand out.
+    pub fn show(&self, places: &[Place], pending: Option<Position>, highlighted: &[Uuid]) {
         let features = places
             .iter()
             .map(|place| {
-                Feature::new(place.position)
+                let feature = Feature::new(place.position)
                     .with_property("id", place.id.to_string())
-                    .with_property("name", place.name.as_str())
+                    .with_property("name", place.name.as_str());
+                if highlighted.contains(&place.id) {
+                    feature.with_property("highlighted", true)
+                } else {
+                    feature
+                }
             })
             .chain(pending.map(|position| Feature::new(position).with_property("pending", true)))
             .collect();
@@ -72,13 +79,38 @@ fn layers() -> Vec<StyleLayer> {
             source: Some(PLACES.into()),
             source_layer: PLACES.into(),
             minzoom: None,
-            filter: Some(Filter(json!(["!has", "pending"]))),
+            filter: Some(Filter(json!([
+                "all",
+                ["!has", "pending"],
+                ["!has", "highlighted"]
+            ]))),
             layout: Layout {
                 icon_image: Some(json!(PLACE)),
                 text_field: Some(json!(["get", "name"])),
                 text_size: Some(Float(json!(13))),
                 text_anchor: Some(json!("top")),
                 text_offset: Some(json!([0, 0.6])),
+                ..Default::default()
+            },
+            paint: Some(Paint {
+                text_color: Some("#202020".into()),
+                text_halo_color: Some("#ffffff".into()),
+                text_halo_width: Some(Float(json!(1.5))),
+                ..Default::default()
+            }),
+        },
+        // the highlighted places, after the others so that their names are placed first
+        StyleLayer::Symbol {
+            source: Some(PLACES.into()),
+            source_layer: PLACES.into(),
+            minzoom: None,
+            filter: Some(Filter(json!(["has", "highlighted"]))),
+            layout: Layout {
+                icon_image: Some(json!(HIGHLIGHTED)),
+                text_field: Some(json!(["get", "name"])),
+                text_size: Some(Float(json!(15))),
+                text_anchor: Some(json!("top")),
+                text_offset: Some(json!([0, 0.7])),
                 ..Default::default()
             },
             paint: Some(Paint {
@@ -103,9 +135,10 @@ fn layers() -> Vec<StyleLayer> {
     ]
 }
 
-fn icons() -> [(String, Vec<IconShape>); 2] {
+fn icons() -> [(String, Vec<IconShape>); 3] {
     [
         (PLACE.to_owned(), dot(5.0, "#d7263d")),
+        (HIGHLIGHTED.to_owned(), dot(8.0, "#d7263d")),
         (PENDING.to_owned(), dot(7.0, "#e06c00")),
     ]
 }
@@ -156,7 +189,7 @@ mod tests {
         let places = Places::default();
         let rynek = Place::new(lon_lat(17.0321, 51.1101), "Rynek");
 
-        places.show(std::slice::from_ref(&rynek), None);
+        places.show(std::slice::from_ref(&rynek), None, &[]);
 
         assert_eq!(
             shown(&places),
@@ -172,7 +205,7 @@ mod tests {
         let places = Places::default();
         let rynek = Place::new(lon_lat(17.0321, 51.1101), "Rynek");
 
-        places.show(&[rynek], Some(lon_lat(17.0, 51.0)));
+        places.show(&[rynek], Some(lon_lat(17.0, 51.0)), &[]);
 
         let shown = shown(&places);
         assert_eq!(shown.len(), 2);
@@ -180,11 +213,36 @@ mod tests {
     }
 
     #[test]
+    fn a_highlighted_place_is_marked_so() {
+        let places = Places::default();
+        let rynek = Place::new(lon_lat(17.0321, 51.1101), "Rynek");
+        let sniezka = Place::new(lon_lat(15.7400, 50.7360), "Śnieżka");
+
+        places.show(&[rynek.clone(), sniezka], None, &[rynek.id]);
+
+        let shown = shown(&places);
+        assert!(shown[0].contains(&("highlighted".to_owned(), Value::from(true))));
+        assert!(!shown[1].iter().any(|(key, _)| key == "highlighted"));
+    }
+
+    #[test]
+    fn a_highlighted_place_is_found_too() {
+        let places = Places::default();
+        let rynek = Place::new(lon_lat(17.0321, 51.1101), "Rynek");
+        places.show(std::slice::from_ref(&rynek), None, &[rynek.id]);
+
+        assert_eq!(
+            at(&mut drawn(&places), rynek.position, 16.0),
+            Some(rynek.id)
+        );
+    }
+
+    #[test]
     fn showing_again_replaces_what_was_shown() {
         let places = Places::default();
-        places.show(&[Place::new(lon_lat(17.0321, 51.1101), "Rynek")], None);
+        places.show(&[Place::new(lon_lat(17.0321, 51.1101), "Rynek")], None, &[]);
 
-        places.show(&[], None);
+        places.show(&[], None, &[]);
 
         assert!(shown(&places).is_empty());
     }
@@ -198,7 +256,7 @@ mod tests {
     fn a_place_is_found_where_it_is_drawn() {
         let places = Places::default();
         let rynek = Place::new(lon_lat(17.0321, 51.1101), "Rynek");
-        places.show(std::slice::from_ref(&rynek), None);
+        places.show(std::slice::from_ref(&rynek), None, &[]);
 
         assert_eq!(
             at(&mut drawn(&places), rynek.position, 16.0),
@@ -211,7 +269,7 @@ mod tests {
     #[test]
     fn the_place_being_added_is_not_found() {
         let places = Places::default();
-        places.show(&[], Some(lon_lat(17.0321, 51.1101)));
+        places.show(&[], Some(lon_lat(17.0321, 51.1101)), &[]);
 
         assert_eq!(
             at(&mut drawn(&places), lon_lat(17.0321, 51.1101), 16.0),
@@ -225,7 +283,7 @@ mod tests {
         let places = Places::default();
         let clone = places.clone();
 
-        places.show(&[Place::new(lon_lat(17.0321, 51.1101), "Rynek")], None);
+        places.show(&[Place::new(lon_lat(17.0321, 51.1101), "Rynek")], None, &[]);
 
         assert_eq!(shown(&clone).len(), 1);
     }

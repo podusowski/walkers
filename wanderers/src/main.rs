@@ -2,6 +2,7 @@ mod app;
 mod basemaps;
 mod browser;
 mod journal;
+mod panel;
 mod places;
 mod style;
 mod thumbnails;

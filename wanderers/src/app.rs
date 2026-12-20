@@ -1,25 +1,33 @@
 use std::path::PathBuf;
 
 use egui::{
-    Align2, Button, DragPanButtons, Id, Image, Key, Order, PointerButton, RichText, ScrollArea,
-    Sense, Stroke, StrokeKind, Ui, Window, vec2,
+    Align2, Button, DragPanButtons, Id, Image, Key, Order, Panel, PointerButton, Rect, RichText,
+    ScrollArea, Sense, Stroke, StrokeKind, Ui, Window, vec2,
 };
 use egui_extras::DatePickerButton;
 use jiff::civil::Date;
+use uuid::Uuid;
 use walkers::{Map, MapMemory, Position, lon_lat, sources};
 
 use crate::{
     basemaps::{Basemaps, basemaps},
     browser::{self, Browser},
     journal::{self, Journal, Place},
+    panel::{self, Picked},
     places::{self, Places},
-    thumbnails::{Thumbnails, tile},
+    thumbnails::{TILE, Thumbnails, tile},
 };
 
 /// Where the map is centered when the app starts, until the journal has a say in it.
 fn home() -> Position {
     lon_lat(17.032094, 51.110090)
 }
+
+/// How wide the journal's panel starts.
+const PANEL_WIDTH: f32 = 340.;
+
+/// How far the map zooms in, at least, to show a place picked in the journal.
+const PLACE_ZOOM: f64 = 14.;
 
 fn today() -> Date {
     jiff::ZonedDateTime::now().date()
@@ -79,6 +87,15 @@ pub struct Wanderers {
     journal: Result<Journal, journal::Error>,
     editing: Option<Editing>,
 
+    /// The place picked in the journal or on the map.
+    selected: Option<Uuid>,
+
+    /// The place under the pointer in the journal.
+    hovered: Option<Uuid>,
+
+    /// The journal is yet to scroll to the selected place, picked on the map.
+    scroll_to_selected: bool,
+
     /// The journal's places and the new one, as every basemap draws them.
     places: Places,
 
@@ -97,6 +114,9 @@ impl Wanderers {
             map_memory: MapMemory::default(),
             journal: Journal::load(journal),
             editing: None,
+            selected: None,
+            hovered: None,
+            scroll_to_selected: false,
             places,
             thumbnails: Thumbnails::new(egui_ctx),
             problem: None,
@@ -111,14 +131,33 @@ impl Wanderers {
             .map_or(&[][..], |journal| &journal.places)
     }
 
-    /// Hand the places over to be drawn, after any change to them or to the new one.
+    /// Hand the places over to be drawn, after any change to them, to the new one, or to which
+    /// stand out.
     fn show_places(&self) {
         let pending = self
             .editing
             .as_ref()
             .filter(|editing| editing.new)
             .map(|editing| editing.place.position);
-        self.places.show(self.journal_places(), pending);
+        let highlighted: Vec<Uuid> = [self.selected, self.hovered]
+            .into_iter()
+            .flatten()
+            .collect();
+        self.places
+            .show(self.journal_places(), pending, &highlighted);
+    }
+
+    /// Picked in the journal: the map moves to it.
+    fn select(&mut self, id: Uuid) {
+        self.selected = Some(id);
+        let Some(place) = self.journal_places().iter().find(|place| place.id == id) else {
+            return;
+        };
+
+        self.map_memory.center_at(place.position);
+        let _ = self
+            .map_memory
+            .set_zoom(self.map_memory.zoom().max(PLACE_ZOOM));
     }
 
     /// A click on one of the journal's places opens it. A click anywhere else starts a new
@@ -133,6 +172,9 @@ impl Wanderers {
             let place = self.journal_places().iter().find(|place| place.id == id)?;
             Some(Editing::of(place))
         });
+
+        self.selected = id;
+        self.scroll_to_selected = id.is_some();
 
         match (opened, &mut self.editing) {
             (Some(opened), _) => self.editing = Some(opened),
@@ -169,6 +211,33 @@ impl Wanderers {
 
 impl eframe::App for Wanderers {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        let picked = Panel::left("journal")
+            .default_size(PANEL_WIDTH)
+            .show(ui, |ui| match &self.journal {
+                Ok(journal) => panel::show(
+                    ui,
+                    journal,
+                    self.selected,
+                    self.scroll_to_selected,
+                    &self.thumbnails,
+                ),
+                Err(_) => Picked::default(),
+            })
+            .inner;
+        self.scroll_to_selected = false;
+
+        // The map is drawn after the journal, so these show in this frame already.
+        if let Some(id) = picked.clicked {
+            self.select(id);
+        }
+        if picked.clicked.is_some() || picked.hovered != self.hovered {
+            self.hovered = picked.hovered;
+            self.show_places();
+        }
+
+        // What the journal leaves, for the map and the windows over it.
+        let map_rect = ui.available_rect_before_wrap();
+
         let mut map = Map::new(None, &mut self.map_memory, home()).zoom_with_ctrl(false);
 
         if let Some(basemap) = self.basemaps.selected_mut() {
@@ -200,7 +269,7 @@ impl eframe::App for Wanderers {
             let outcome = match &self.journal {
                 Ok(journal) => {
                     choose_photos(ui, &mut editing, journal, &self.thumbnails);
-                    edit_place(ui, &mut editing, journal, &self.thumbnails)
+                    edit_place(ui, map_rect, &mut editing, journal, &self.thumbnails)
                 }
                 Err(_) => Outcome::Cancel,
             };
@@ -208,6 +277,8 @@ impl eframe::App for Wanderers {
             match outcome {
                 Outcome::StillOpen => self.editing = Some(editing),
                 Outcome::Save => {
+                    self.selected = Some(editing.place.id);
+                    self.scroll_to_selected = true;
                     self.save(editing);
                     changed = true;
                 }
@@ -226,14 +297,20 @@ impl eframe::App for Wanderers {
         }
 
         if self.choosing_basemap {
-            self.choosing_basemap = choose_basemap(ui, &mut self.basemaps, &self.map_memory);
+            self.choosing_basemap =
+                choose_basemap(ui, map_rect, &mut self.basemaps, &self.map_memory);
         }
-        controls(ui, &mut self.map_memory, &mut self.choosing_basemap);
-        acknowledge(ui, self.basemaps.attributions());
+        controls(
+            ui,
+            map_rect,
+            &mut self.map_memory,
+            &mut self.choosing_basemap,
+        );
+        acknowledge(ui, map_rect, self.basemaps.attributions());
 
         match (&self.journal, &self.problem) {
-            (Err(error), _) => complain(ui, &error.to_string()),
-            (_, Some(problem)) => complain(ui, problem),
+            (Err(error), _) => complain(ui, map_rect, &error.to_string()),
+            (_, Some(problem)) => complain(ui, map_rect, problem),
             _ => {}
         }
     }
@@ -243,6 +320,7 @@ impl eframe::App for Wanderers {
 /// of the journal's, which can also be removed.
 fn edit_place(
     ui: &Ui,
+    map: Rect,
     editing: &mut Editing,
     journal: &Journal,
     thumbnails: &Thumbnails,
@@ -251,7 +329,7 @@ fn edit_place(
     let title = if editing.new { "New place" } else { "Place" };
 
     // Where it was before, until moved.
-    let bottom = ui.ctx().content_rect().center_bottom() - vec2(0., 10.);
+    let bottom = map.center_bottom() - vec2(0., 10.);
 
     Window::new(title)
         .id(Id::unique("place"))
@@ -323,11 +401,13 @@ fn photos(ui: &mut Ui, editing: &mut Editing, journal: &Journal, thumbnails: &Th
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     for (index, photo) in editing.place.photos.iter().enumerate() {
-                        tile(ui, thumbnails, &journal.photo(photo), false).context_menu(|ui| {
-                            if ui.button("Remove from the place").clicked() {
-                                removed = Some(index);
-                            }
-                        });
+                        tile(ui, thumbnails, &journal.photo(photo), TILE, false).context_menu(
+                            |ui| {
+                                if ui.button("Remove from the place").clicked() {
+                                    removed = Some(index);
+                                }
+                            },
+                        );
                     }
                 });
             });
@@ -371,7 +451,7 @@ const PREVIEWS_HEIGHT: f32 = 380.;
 
 /// The window to swap the map the places are drawn on, picking from previews of each, showing the
 /// same place as the map. Returns whether it stays open.
-fn choose_basemap(ui: &Ui, basemaps: &mut Basemaps, map_memory: &MapMemory) -> bool {
+fn choose_basemap(ui: &Ui, map: Rect, basemaps: &mut Basemaps, map_memory: &MapMemory) -> bool {
     let mut open = true;
     let mut chosen = None;
 
@@ -379,7 +459,8 @@ fn choose_basemap(ui: &Ui, basemaps: &mut Basemaps, map_memory: &MapMemory) -> b
         .open(&mut open)
         .collapsible(false)
         .resizable(false)
-        .anchor(Align2::CENTER_CENTER, [0., 0.])
+        .pivot(Align2::CENTER_CENTER)
+        .fixed_pos(map.center())
         // Above the place's window, however much that one gets clicked.
         .order(Order::Foreground)
         .show(ui.ctx(), |ui| {
@@ -453,12 +534,13 @@ fn preview(ui: &mut Ui, basemaps: &mut Basemaps, index: usize, map_memory: &MapM
 }
 
 /// Buttons to choose the basemap, to zoom in and out, and to go back home.
-fn controls(ui: &Ui, map_memory: &mut MapMemory, choosing_basemap: &mut bool) {
+fn controls(ui: &Ui, map: Rect, map_memory: &mut MapMemory, choosing_basemap: &mut bool) {
     Window::new("Map controls")
         .collapsible(false)
         .resizable(false)
         .title_bar(false)
-        .anchor(Align2::LEFT_BOTTOM, [10., -10.])
+        .pivot(Align2::LEFT_BOTTOM)
+        .fixed_pos(map.left_bottom() + vec2(10., -10.))
         .show(ui.ctx(), |ui| {
             ui.horizontal(|ui| {
                 let basemaps =
@@ -490,23 +572,25 @@ fn controls(ui: &Ui, map_memory: &mut MapMemory, choosing_basemap: &mut bool) {
 
 /// A journal we failed to read is complained about, and not quietly treated as an empty one,
 /// which would risk overwriting it with nothing.
-fn complain(ui: &Ui, problem: &str) {
+fn complain(ui: &Ui, map: Rect, problem: &str) {
     Window::new("Journal")
         .collapsible(false)
         .resizable(false)
-        .anchor(Align2::CENTER_CENTER, [0., 0.])
+        .pivot(Align2::CENTER_CENTER)
+        .fixed_pos(map.center())
         .show(ui.ctx(), |ui| {
             ui.label(problem);
         });
 }
 
 /// OpenStreetMap requires the map to be credited, wherever it is shown.
-fn acknowledge(ui: &Ui, attributions: Vec<sources::Attribution>) {
+fn acknowledge(ui: &Ui, map: Rect, attributions: Vec<sources::Attribution>) {
     Window::new("Acknowledge")
         .collapsible(false)
         .resizable(false)
         .title_bar(false)
-        .anchor(Align2::LEFT_TOP, [10., 10.])
+        .pivot(Align2::LEFT_TOP)
+        .fixed_pos(map.left_top() + vec2(10., 10.))
         .show(ui.ctx(), |ui| {
             for attribution in attributions {
                 ui.horizontal(|ui| {

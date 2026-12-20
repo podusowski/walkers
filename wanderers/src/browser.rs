@@ -6,7 +6,7 @@ use std::path::Path;
 use egui::{Align2, ScrollArea, Ui, Window, vec2};
 
 use crate::journal::Journal;
-use crate::thumbnails::{Thumbnails, tile};
+use crate::thumbnails::{TILE, Thumbnails, tile};
 
 /// Extensions of the files shown as photos, in lower case.
 const EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "webp"];
@@ -138,7 +138,8 @@ impl Browser {
                         for name in &listing.photos {
                             let photo = joined(&self.folder, name);
                             let chosen = self.chosen.contains(&photo);
-                            if tile(ui, thumbnails, &journal.photo(&photo), chosen).clicked() {
+                            if tile(ui, thumbnails, &journal.photo(&photo), TILE, chosen).clicked()
+                            {
                                 toggled = Some(photo);
                             }
                         }
