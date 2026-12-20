@@ -29,9 +29,6 @@ pub struct Shot {
 pub struct Progress {
     pub shots: Vec<Shot>,
 
-    /// How many of the shots have a position.
-    pub with_position: usize,
-
     /// Every photo was read.
     pub done: bool,
 }
@@ -55,7 +52,6 @@ impl Scan {
                         return false;
                     };
                     let mut progress = lock(&progress);
-                    progress.with_position += usize::from(shot.position.is_some());
                     progress.shots.push(shot);
                     found += 1;
                     if found % REPAINT_EVERY == 0 {
@@ -83,7 +79,6 @@ impl Scan {
         let progress = self.progress();
         Counts {
             read: progress.shots.len(),
-            with_position: progress.with_position,
             done: progress.done,
         }
     }
@@ -93,7 +88,6 @@ impl Scan {
 #[derive(Clone, Copy)]
 pub struct Counts {
     pub read: usize,
-    pub with_position: usize,
     pub done: bool,
 }
 

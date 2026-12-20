@@ -8,6 +8,7 @@ mod places;
 mod scan;
 mod style;
 mod thumbnails;
+mod trips;
 
 use app::Wanderers;
 

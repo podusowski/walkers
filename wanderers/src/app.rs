@@ -15,10 +15,11 @@ use crate::{
     places::{self, Places},
     scan::Scan,
     thumbnails::Thumbnails,
+    trips::{self, Trip},
 };
 
-/// Where the map is centered when the app starts.
-fn home() -> Position {
+/// Where the map starts while no home is set.
+fn start() -> Position {
     lon_lat(17.032094, 51.110090)
 }
 
@@ -28,8 +29,15 @@ const PANEL_WIDTH: f32 = 340.;
 /// How far the map zooms in, at least, to show a place picked in the journal.
 const PLACE_ZOOM: f64 = 14.;
 
-/// Color of the pin showing where a new place goes.
+/// Color of the pin showing where a new place, or home, goes.
 const PIN: Color32 = Color32::from_rgb(0xe0, 0x6c, 0x00);
+
+/// What the pin in the middle of the map is for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Pin {
+    Place,
+    Home,
+}
 
 pub struct Wanderers {
     basemaps: Basemaps,
@@ -41,8 +49,8 @@ pub struct Wanderers {
     journal: Result<Journal, journal::Error>,
     editing: Option<Editing>,
 
-    /// A pin in the middle of the map shows where a new place goes.
-    adding: bool,
+    /// A pin in the middle of the map shows where a new place, or home, goes.
+    pin: Option<Pin>,
 
     /// The place picked in the journal or on the map.
     selected: Option<Uuid>,
@@ -60,6 +68,15 @@ pub struct Wanderers {
 
     /// When and where the photos in the journal's folder were taken.
     scan: Option<Scan>,
+
+    /// The trips the photos tell of, away from home.
+    trips: Vec<Trip>,
+
+    /// How many photos the trips were guessed from, unless they are to be guessed again.
+    guessed_from: Option<usize>,
+
+    /// When the trips were last guessed, in seconds of egui's clock.
+    guessed_at: f64,
 
     /// Something which went wrong after the journal was read, such as a failed save.
     problem: Option<String>,
@@ -79,17 +96,29 @@ impl Wanderers {
             map_memory: MapMemory::default(),
             journal,
             editing: None,
-            adding: false,
+            pin: None,
             selected: None,
             hovered: None,
             scroll_to_selected: false,
             places,
             thumbnails: Thumbnails::new(egui_ctx),
             scan,
+            trips: Vec::new(),
+            guessed_from: None,
+            guessed_at: 0.,
             problem: None,
         };
         wanderers.show_places();
         wanderers
+    }
+
+    /// Where the map starts, and where it goes back to.
+    fn home(&self) -> Position {
+        self.journal
+            .as_ref()
+            .ok()
+            .and_then(|journal| journal.home)
+            .unwrap_or_else(start)
     }
 
     fn journal_places(&self) -> &[Place] {
@@ -127,9 +156,9 @@ impl Wanderers {
     }
 
     /// The place with `id` is selected and edited, unless it is already. A place edited before
-    /// keeps its changes. Adding a place stops.
+    /// keeps its changes. The pin goes away.
     fn open(&mut self, id: Uuid) {
-        self.adding = false;
+        self.pin = None;
         self.selected = Some(id);
         if self
             .editing
@@ -199,17 +228,52 @@ impl Wanderers {
         }
     }
 
-    /// Show the pin, for the map to be moved under it. The open place is closed.
-    fn start_adding(&mut self) {
+    /// Show the pin, for the map to be moved under it. The open place is closed. The pin for home
+    /// starts on the home set before.
+    fn start_pinning(&mut self, pin: Pin) {
         self.close();
         self.selected = None;
-        self.adding = true;
+        self.pin = Some(pin);
+        if pin == Pin::Home {
+            self.map_memory.center_at(self.home());
+        }
     }
 
-    /// A new place where the pin is.
-    fn add_at(&mut self, position: Position) {
-        self.adding = false;
-        self.editing = Some(Editing::new(position));
+    /// The pin is put down at `position`: a new place opens there, or home moves there.
+    fn pinned(&mut self, position: Position) {
+        match self.pin.take() {
+            Some(Pin::Place) => self.editing = Some(Editing::new(position)),
+            Some(Pin::Home) => {
+                let Ok(journal) = &mut self.journal else {
+                    return;
+                };
+                journal.home = Some(position);
+                self.problem = journal.save().err().map(|error| error.to_string());
+                self.guessed_from = None;
+            }
+            None => {}
+        }
+    }
+
+    /// Guess the trips again if more photos were read or the journal changed. While photos are
+    /// still being read, at most once a second, as there may be many of them. `now` is in seconds
+    /// of egui's clock.
+    fn guess_trips(&mut self, now: f64) {
+        let (Some(scan), Ok(journal)) = (&self.scan, &self.journal) else {
+            return;
+        };
+        let Some(home) = journal.home else {
+            self.trips.clear();
+            return;
+        };
+
+        let progress = scan.progress();
+        let more = self.guessed_from != Some(progress.shots.len());
+        if more && (progress.done || now - self.guessed_at >= 1.) {
+            self.trips = trips::suggest(&progress.shots, &journal.places, home);
+            self.guessed_from = Some(progress.shots.len());
+            self.guessed_at = now;
+        }
     }
 
     /// What became of the place being edited. Changes are kept as they are made, but a name only
@@ -241,7 +305,11 @@ impl Wanderers {
 
 impl eframe::App for Wanderers {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
-        let scanned = self.scan.as_ref().map(Scan::counts);
+        self.guess_trips(ui.input(|input| input.time));
+        let photos = self.scan.as_ref().map(|scan| panel::FromPhotos {
+            counts: scan.counts(),
+            trips: &self.trips,
+        });
         let picked = Panel::left("journal")
             .default_size(PANEL_WIDTH)
             .show(ui, |ui| match &self.journal {
@@ -250,8 +318,8 @@ impl eframe::App for Wanderers {
                     journal,
                     self.selected,
                     self.scroll_to_selected,
-                    self.adding,
-                    scanned,
+                    self.pin.is_some(),
+                    photos,
                     &self.thumbnails,
                 ),
                 Err(_) => Picked::default(),
@@ -264,7 +332,10 @@ impl eframe::App for Wanderers {
             self.picked(id);
         }
         if picked.add {
-            self.start_adding();
+            self.start_pinning(Pin::Place);
+        }
+        if picked.set_home {
+            self.start_pinning(Pin::Home);
         }
         if picked.clicked.is_some() || picked.add || picked.hovered != self.hovered {
             self.hovered = picked.hovered;
@@ -274,17 +345,18 @@ impl eframe::App for Wanderers {
         // What the journal leaves, for the map and the windows over it.
         let map_rect = ui.available_rect_before_wrap();
 
-        let mut map = Map::new(None, &mut self.map_memory, home()).zoom_with_ctrl(false);
+        let home = self.home();
+        let mut map = Map::new(None, &mut self.map_memory, home).zoom_with_ctrl(false);
 
         if let Some(basemap) = self.basemaps.selected_mut() {
             map = map.with_layer(basemap, 1.0);
         }
 
-        let adding = self.adding;
+        let pinning = self.pin.is_some();
         let (clicked_at, center) = map
             .show(ui, |ui, response, projector, _| {
                 let middle = response.rect.center();
-                if adding {
+                if pinning {
                     pin(ui.painter(), middle);
                 }
                 let center = projector.unproject(middle.to_vec2());
@@ -301,14 +373,14 @@ impl eframe::App for Wanderers {
             })
             .inner;
 
-        if self.adding {
-            match add_here(ui, map_rect) {
+        if let Some(pin) = self.pin {
+            match put_pin(ui, map_rect, pin) {
                 Some(true) => {
-                    self.add_at(center);
+                    self.pinned(center);
                     self.show_places();
                     ui.ctx().request_repaint();
                 }
-                Some(false) => self.adding = false,
+                Some(false) => self.pin = None,
                 None => {}
             }
         }
@@ -324,13 +396,14 @@ impl eframe::App for Wanderers {
             let outcome = editor::show(ui.ctx(), map_rect, editing, journal, &self.thumbnails);
             if self.edited(outcome) {
                 self.show_places();
+                self.guessed_from = None;
                 ui.ctx().request_repaint();
             }
         }
 
         if self.choosing_basemap {
             self.choosing_basemap =
-                choose_basemap(ui, map_rect, &mut self.basemaps, &self.map_memory);
+                choose_basemap(ui, map_rect, &mut self.basemaps, &self.map_memory, home);
         }
         controls(
             ui,
@@ -357,12 +430,16 @@ fn pin(painter: &Painter, tip: Pos2) {
     painter.circle_filled(tip, 2., Color32::WHITE);
 }
 
-/// What to do with the pin, near the bottom of the `map`. Returns whether to add a place there,
+/// What to do with the `pin`, near the bottom of the `map`. Returns whether to put it down there,
 /// once that is decided. Escape is a no.
-fn add_here(ui: &Ui, map: Rect) -> Option<bool> {
+fn put_pin(ui: &Ui, map: Rect, pin: Pin) -> Option<bool> {
     let mut answer = None;
+    let (text, put) = match pin {
+        Pin::Place => ("Move the map to put the pin on the place", "Add here"),
+        Pin::Home => ("Move the map to put the pin on your home", "Set home here"),
+    };
 
-    Window::new("Add here")
+    Window::new("Put the pin")
         .collapsible(false)
         .resizable(false)
         .title_bar(false)
@@ -370,10 +447,10 @@ fn add_here(ui: &Ui, map: Rect) -> Option<bool> {
         // Above the buttons in the corner, which a narrow map would put under it.
         .fixed_pos(map.center_bottom() - vec2(0., 64.))
         .show(ui.ctx(), |ui| {
-            ui.label("Move the map to put the pin on the place");
+            ui.label(text);
             ui.add_space(4.);
             ui.horizontal(|ui| {
-                if ui.button(RichText::new("Add here").strong()).clicked() {
+                if ui.button(RichText::new(put).strong()).clicked() {
                     answer = Some(true);
                 }
                 if ui.button("Cancel").clicked() {
@@ -399,8 +476,14 @@ const COLUMNS: usize = 3;
 const PREVIEWS_HEIGHT: f32 = 380.;
 
 /// The window to swap the map the places are drawn on, picking from previews of each, showing the
-/// same place as the map. Returns whether it stays open.
-fn choose_basemap(ui: &Ui, map: Rect, basemaps: &mut Basemaps, map_memory: &MapMemory) -> bool {
+/// same place as the map, which goes back to `home`. Returns whether it stays open.
+fn choose_basemap(
+    ui: &Ui,
+    map: Rect,
+    basemaps: &mut Basemaps,
+    map_memory: &MapMemory,
+    home: Position,
+) -> bool {
     let mut open = true;
 
     Window::new("Map style")
@@ -421,7 +504,7 @@ fn choose_basemap(ui: &Ui, map: Rect, basemaps: &mut Basemaps, map_memory: &MapM
                             for &index in row {
                                 ui.vertical(|ui| {
                                     ui.set_width(PREVIEW.x);
-                                    if preview(ui, basemaps, index, map_memory) {
+                                    if preview(ui, basemaps, index, map_memory, home) {
                                         basemaps.select(index);
                                     }
                                 });
@@ -438,7 +521,13 @@ fn choose_basemap(ui: &Ui, map: Rect, basemaps: &mut Basemaps, map_memory: &MapM
 }
 
 /// The basemap's name, and the same place as the map drawn on it. Returns whether it was clicked.
-fn preview(ui: &mut Ui, basemaps: &mut Basemaps, index: usize, map_memory: &MapMemory) -> bool {
+fn preview(
+    ui: &mut Ui,
+    basemaps: &mut Basemaps,
+    index: usize,
+    map_memory: &MapMemory,
+    home: Position,
+) -> bool {
     ui.add(egui::Label::new(basemaps.name(index)).truncate());
 
     // Built only once scrolled into view, so that the others do not start loading tiles nobody
@@ -455,7 +544,7 @@ fn preview(ui: &mut Ui, basemaps: &mut Basemaps, index: usize, map_memory: &MapM
 
     // A copy, so that the preview follows the map, but cannot move it.
     let mut memory = map_memory.clone();
-    let preview = Map::new(None, &mut memory, home())
+    let preview = Map::new(None, &mut memory, home)
         .with_layer(basemap, 1.0)
         .zoom_gesture(false)
         .panning(false)
@@ -703,9 +792,9 @@ mod tests {
 
         fixture.wanderers.open(rynek.id);
         fixture.rename("Rynek Główny");
-        fixture.wanderers.start_adding();
+        fixture.wanderers.start_pinning(Pin::Place);
 
-        assert!(fixture.wanderers.adding);
+        assert_eq!(fixture.wanderers.pin, Some(Pin::Place));
         assert_eq!(fixture.saved(), ["Rynek Główny"]);
         assert!(fixture.wanderers.editing.is_none());
         assert_eq!(fixture.wanderers.selected, None);
@@ -716,10 +805,10 @@ mod tests {
         let mut fixture = Fixture::new("add-at", &[]);
         let position = lon_lat(17.0, 51.0);
 
-        fixture.wanderers.start_adding();
-        fixture.wanderers.add_at(position);
+        fixture.wanderers.start_pinning(Pin::Place);
+        fixture.wanderers.pinned(position);
 
-        assert!(!fixture.wanderers.adding);
+        assert_eq!(fixture.wanderers.pin, None);
         let editing = fixture.wanderers.editing.as_ref().unwrap();
         assert!(editing.new);
         assert_eq!(editing.place.position, position);
@@ -727,14 +816,28 @@ mod tests {
     }
 
     #[test]
-    fn opening_a_place_stops_adding() {
+    fn opening_a_place_takes_the_pin_away() {
         let rynek = rynek();
         let mut fixture = Fixture::new("stop-adding", &[&rynek]);
 
-        fixture.wanderers.start_adding();
+        fixture.wanderers.start_pinning(Pin::Place);
         fixture.wanderers.open(rynek.id);
 
-        assert!(!fixture.wanderers.adding);
+        assert_eq!(fixture.wanderers.pin, None);
         assert_eq!(fixture.edited_name(), Some("Rynek"));
+    }
+
+    #[test]
+    fn home_is_set_where_the_pin_is_and_saved() {
+        let mut fixture = Fixture::new("home", &[]);
+        let home = lon_lat(17.03, 51.11);
+
+        fixture.wanderers.start_pinning(Pin::Home);
+        fixture.wanderers.pinned(home);
+
+        assert_eq!(fixture.wanderers.pin, None);
+        assert!(fixture.wanderers.editing.is_none());
+        assert_eq!(Journal::load(&fixture.path).unwrap().home, Some(home));
+        assert_eq!(fixture.wanderers.home(), home);
     }
 }
