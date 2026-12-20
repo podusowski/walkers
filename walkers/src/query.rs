@@ -662,10 +662,10 @@ mod tests {
             Position::new(17.0321, 51.1101)
         }
 
-        /// `position`, moved east by `points` on the screen.
-        fn east(position: Position, points: f64) -> Position {
+        /// `position`, moved right by `x` and down by `y` points on the screen.
+        fn moved(position: Position, x: f64, y: f64) -> Position {
             let pixels = MercatorProjection.project(position, ZOOM);
-            MercatorProjection.unproject(Pixels::new(pixels.x() + points, pixels.y()), ZOOM)
+            MercatorProjection.unproject(Pixels::new(pixels.x() + x, pixels.y() + y), ZOOM)
         }
 
         fn place(position: Position, name: &str) -> Feature {
@@ -723,21 +723,25 @@ mod tests {
             )]);
             let mut places = places(source);
 
-            assert_eq!(places.features_at(east(rynek(), 5.0), ZOOM).len(), 1);
-            assert!(places.features_at(east(rynek(), 7.0), ZOOM).is_empty());
+            assert_eq!(places.features_at(moved(rynek(), 5.0, 0.0), ZOOM).len(), 1);
+            assert!(
+                places
+                    .features_at(moved(rynek(), 7.0, 0.0), ZOOM)
+                    .is_empty()
+            );
         }
 
         #[test]
         fn an_area_is_found_far_from_its_corners() {
-            let corner = |points: f64| {
-                let pixels = MercatorProjection.project(rynek(), ZOOM);
-                let corner = MercatorProjection
-                    .unproject(Pixels::new(pixels.x() + points, pixels.y() + points), ZOOM);
-                (corner.x(), corner.y())
-            };
-            let (a, b) = (corner(-1000.), corner(1000.));
+            let corner = |x, y| moved(rynek(), x, y);
             let area = Polygon::new(
-                LineString::from(vec![a, (b.0, a.1), b, (a.0, b.1), a]),
+                LineString::from(vec![
+                    corner(-1000., -1000.),
+                    corner(1000., -1000.),
+                    corner(1000., 1000.),
+                    corner(-1000., 1000.),
+                    corner(-1000., -1000.),
+                ]),
                 Vec::new(),
             );
             let source = MemorySource::new(vec![FeatureLayer::new(
@@ -766,7 +770,7 @@ mod tests {
 
         #[test]
         fn only_the_part_of_a_multi_point_under_the_position_is_found() {
-            let far = east(rynek(), 100.0);
+            let far = moved(rynek(), 100.0, 0.0);
             let both = geo_types::MultiPoint::new(vec![far, rynek()]);
             let source = MemorySource::new(vec![FeatureLayer::new(
                 "places",
@@ -1032,7 +1036,7 @@ mod tests {
 
         /// An app's places drawn over the map come before the map's own labels.
         #[test]
-        fn features_of_a_source_drawn_later_come_first() {
+        fn an_untiled_source_drawn_over_a_tiled_one_comes_first() {
             let (name, position) = named_poi();
             let style: Style = serde_json::from_value(serde_json::json!({
                 "layers": [
