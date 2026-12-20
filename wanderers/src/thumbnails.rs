@@ -5,16 +5,16 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 
 use egui::{
-    Align2, ColorImage, FontId, Image, Rect, Response, Sense, Spinner, Stroke, StrokeKind,
-    TextureHandle, TextureOptions, Ui, Vec2,
+    Align2, ColorImage, CornerRadius, FontId, Image, Rect, Response, Sense, Spinner, Stroke,
+    StrokeKind, TextureHandle, TextureOptions, Ui, Vec2, pos2,
 };
 use image::{DynamicImage, ImageDecoder as _, ImageReader};
 
 /// Longest side of a photo made for a tile, in pixels.
-const SMALL: u32 = 256;
+pub const SMALL: u32 = 256;
 
 /// Longest side of a photo made to be looked at, in pixels.
-const LARGE: u32 = 1600;
+pub const LARGE: u32 = 1600;
 
 /// Smaller copies of photos, made one at a time on a thread of their own, and kept for as long as
 /// the app runs.
@@ -108,10 +108,35 @@ pub fn tile(
     response.on_hover_text(hover)
 }
 
-/// The photo at `path` as big as fits in `rect`, keeping its shape. Returns why it cannot be shown,
-/// if it cannot.
-pub fn large(ui: &mut Ui, thumbnails: &Thumbnails, path: &Path, rect: Rect) -> Option<String> {
-    paint(ui, thumbnails.get(path, LARGE), rect)
+/// The photo at `path`, made no bigger than `longest` pixels, filling all of `rect` with what sticks
+/// out cut off. Returns why it cannot be shown, if it cannot.
+pub fn cover(
+    ui: &Ui,
+    thumbnails: &Thumbnails,
+    path: &Path,
+    longest: u32,
+    rect: Rect,
+    corner_radius: CornerRadius,
+) -> Option<String> {
+    match thumbnails.get(path, longest) {
+        Thumbnail::Made(texture) => {
+            let size = texture.resolution_vec2();
+            let scale = (rect.width() / size.x).max(rect.height() / size.y);
+
+            // The middle of the photo, as much of it as fits, in texture coordinates.
+            let uv = Rect::from_center_size(pos2(0.5, 0.5), rect.size() / (size * scale));
+            Image::new(&texture)
+                .uv(uv)
+                .corner_radius(corner_radius)
+                .paint_at(ui, rect);
+            None
+        }
+        thumbnail => {
+            ui.painter()
+                .rect_filled(rect, corner_radius, ui.visuals().extreme_bg_color);
+            paint(ui, thumbnail, rect)
+        }
+    }
 }
 
 /// `thumbnail` fit in `rect`, or a sign that it is still being made or cannot be. Returns why it
