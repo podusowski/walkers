@@ -99,7 +99,7 @@ impl Wanderers {
             .as_ref()
             .ok()
             .map(|journal| Scan::start(journal.folder().to_owned(), egui_ctx.clone()));
-        let wanderers = Self {
+        Self {
             basemaps: basemaps(egui_ctx.clone(), places.clone()),
             choosing_basemap: false,
             map_memory: MapMemory::default(),
@@ -116,9 +116,7 @@ impl Wanderers {
             guessed_from: None,
             guessed_at: 0.,
             problem: None,
-        };
-        wanderers.show_places();
-        wanderers
+        }
     }
 
     /// Where the map starts, and where it goes back to.
@@ -153,8 +151,8 @@ impl Wanderers {
     }
 
     /// Hand the journal's places, the trips not in it yet, the new place and what is highlighted
-    /// over to be drawn.
-    fn show_places(&self) {
+    /// over to be drawn. Returns whether that changed what is drawn.
+    fn show_places(&self) -> bool {
         // A suggested place is drawn as its trip.
         let pending = self
             .editing
@@ -171,7 +169,7 @@ impl Wanderers {
             pending,
             &highlighted,
             self.selected_trip(),
-        );
+        )
     }
 
     /// Picked in the journal: it is selected, and the map moves to it. Picked again, or by one of
@@ -405,7 +403,7 @@ impl Wanderers {
 
     /// Guess the trips again if more photos were read or the journal changed. While photos are
     /// still being read, at most once a second, as there may be many of them. `now` is in seconds
-    /// of egui's clock. Changed trips are handed over to be drawn.
+    /// of egui's clock.
     fn guess_trips(&mut self, now: f64) {
         let (Some(scan), Ok(journal)) = (&self.scan, &self.journal) else {
             return;
@@ -417,28 +415,23 @@ impl Wanderers {
             let trips = trips::suggest(&progress.shots, journal);
             self.guessed_from = Some(progress.shots.len());
             self.guessed_at = now;
-            if trips != self.trips {
-                self.trips = trips;
-                self.show_places();
-            }
+            self.trips = trips;
         }
     }
 
     /// What became of the place being edited. Changes are kept as they are made, but a name only
-    /// once it is typed. Returns whether the places to draw changed.
-    fn edited(&mut self, outcome: Outcome) -> bool {
+    /// once it is typed.
+    fn edited(&mut self, outcome: Outcome) {
         match outcome {
             Outcome::StillOpen => {
-                let typing = self.editing.as_ref().is_some_and(Editing::typing);
-                !typing && self.keep()
+                if !self.editing.as_ref().is_some_and(Editing::typing) {
+                    self.keep();
+                }
             }
-            Outcome::Close => {
-                self.close();
-                true
-            }
+            Outcome::Close => self.close(),
             Outcome::Remove => {
                 let Some(editing) = self.editing.take() else {
-                    return false;
+                    return;
                 };
                 self.selected = None;
                 if !editing.new
@@ -447,13 +440,11 @@ impl Wanderers {
                     journal.places.retain(|place| place.id != editing.place.id);
                     self.save();
                 }
-                true
             }
             Outcome::NotATrip => {
                 if let Some(span) = self.open_suggestion() {
                     self.not_a_trip(span);
                 }
-                true
             }
         }
     }
@@ -500,15 +491,7 @@ impl eframe::App for Wanderers {
         if let Some(trip) = picked.not_a_trip.and_then(|index| self.trips.get(index)) {
             self.not_a_trip(trip.span());
         }
-        if picked.clicked.is_some()
-            || picked.add
-            || picked.add_trip.is_some()
-            || picked.not_a_trip.is_some()
-            || picked.hovered != self.hovered
-        {
-            self.hovered = picked.hovered;
-            self.show_places();
-        }
+        self.hovered = picked.hovered;
 
         // What the journal leaves, for the map and the windows over it.
         let map_rect = ui.available_rect_before_wrap();
@@ -543,29 +526,24 @@ impl eframe::App for Wanderers {
 
         if let Some(pin) = self.pin {
             match put_pin(ui, map_rect, pin) {
-                Some(true) => {
-                    self.pinned(center);
-                    self.show_places();
-                    ui.ctx().request_repaint();
-                }
+                Some(true) => self.pinned(center),
                 Some(false) => self.pin = None,
                 None => {}
             }
         }
 
-        // The map was already drawn this frame, so the change shows in the next one.
         if let Some(position) = clicked_at {
             self.clicked(position);
-            self.show_places();
-            ui.ctx().request_repaint();
         }
 
         if let (Some(editing), Ok(journal)) = (&mut self.editing, &self.journal) {
             let outcome = editor::show(ui.ctx(), map_rect, editing, journal, &self.thumbnails);
-            if self.edited(outcome) {
-                self.show_places();
-                ui.ctx().request_repaint();
-            }
+            self.edited(outcome);
+        }
+
+        // The map was drawn already, so a change to what it draws shows in the next frame.
+        if self.show_places() {
+            ui.ctx().request_repaint();
         }
 
         if self.choosing_basemap {

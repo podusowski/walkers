@@ -3,8 +3,8 @@
 
 use uuid::Uuid;
 use walkers::{
-    Feature, FeatureLayer, Filter, Float, IconShape, Layout, MemorySource, Paint, Position, Style,
-    StyleLayer, StyledSources, json,
+    Feature, FeatureLayer, Filter, Float, IconShape, Layout, MemorySource, Paint, Position, Source,
+    SourceData, Style, StyleLayer, StyledSources, json,
 };
 
 use crate::journal::Place;
@@ -38,6 +38,7 @@ impl Default for Places {
 impl Places {
     /// Draw `places` and `trips` from now on, and the new place being added at `pending`. The
     /// `highlighted` places stand out, and so does the trip at `highlighted_trip` among the trips.
+    /// Returns whether that is not what was drawn already.
     pub fn show(
         &self,
         places: &[Place],
@@ -45,7 +46,7 @@ impl Places {
         pending: Option<Position>,
         highlighted: &[Uuid],
         highlighted_trip: Option<usize>,
-    ) {
+    ) -> bool {
         let trips = trips.iter().enumerate().map(|(index, trip)| {
             let mut feature = Feature::new(trip.position).with_property("trip", index);
             if let Some(name) = &trip.name {
@@ -71,8 +72,14 @@ impl Places {
             .chain(trips)
             .chain(pending.map(|position| Feature::new(position).with_property("pending", true)))
             .collect();
+        let layers = vec![FeatureLayer::new(PLACES, features)];
 
-        self.source.set(vec![FeatureLayer::new(PLACES, features)]);
+        // Set only when it changed, as new data has the basemaps index it again.
+        if matches!(&*self.source.data(), SourceData::Features(drawn) if *drawn == layers) {
+            return false;
+        }
+        self.source.set(layers);
+        true
     }
 
     /// `style`, with the places drawn over everything it draws. Its own sources are yet to be
@@ -271,7 +278,7 @@ fn circle(radius: f32) -> Vec<[f32; 2]> {
 
 #[cfg(test)]
 mod tests {
-    use walkers::{Source as _, SourceData, Value, lon_lat};
+    use walkers::{Value, lon_lat};
 
     use super::*;
 
@@ -426,5 +433,15 @@ mod tests {
         let shown = shown(&places);
         assert!(!shown[0].iter().any(|(key, _)| key == "highlighted"));
         assert!(shown[1].contains(&("highlighted".to_owned(), Value::from(true))));
+    }
+
+    #[test]
+    fn only_what_differs_from_what_is_drawn_is_a_change() {
+        let places = Places::default();
+        let rynek = Place::new(lon_lat(17.0321, 51.1101), "Rynek");
+
+        assert!(places.show(std::slice::from_ref(&rynek), &[], None, &[], None));
+        assert!(!places.show(std::slice::from_ref(&rynek), &[], None, &[], None));
+        assert!(places.show(std::slice::from_ref(&rynek), &[], None, &[rynek.id], None));
     }
 }
