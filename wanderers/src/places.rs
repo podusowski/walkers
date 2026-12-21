@@ -1,6 +1,8 @@
 //! The journal's places and the trips the photos tell of, as map data which every basemap's style
 //! draws over the map.
 
+use std::f32::consts::{FRAC_PI_2, TAU};
+
 use uuid::Uuid;
 use walkers::{
     Feature, FeatureLayer, Filter, Float, IconShape, Layout, MemorySource, Paint, Position, Source,
@@ -117,10 +119,108 @@ pub fn at(basemap: &mut StyledSources, position: Position, zoom: f64) -> Option<
         })
 }
 
-/// Last in the style, so that they are placed before the basemap's labels.
+/// Last in the style, so that they are placed before the basemap's labels. Names are apart from
+/// the pins, and placed after all of them, so that a pin stays when its name does not fit.
 fn layers() -> Vec<StyleLayer> {
     vec![
-        // trips not in the journal yet, a ring on each, first so that places are placed before them
+        // names of the trips not in the journal yet, beside the heads of their pins
+        StyleLayer::Symbol {
+            source: Some(PLACES.into()),
+            source_layer: PLACES.into(),
+            minzoom: None,
+            filter: Some(Filter(json!([
+                "all",
+                ["has", "trip"],
+                ["!has", "highlighted"]
+            ]))),
+            layout: Layout {
+                text_field: Some(json!(["get", "name"])),
+                text_size: Some(Float(json!(13))),
+                text_anchor: Some(json!("left")),
+                text_offset: Some(json!([0.85, -1.15])),
+                ..Default::default()
+            },
+            paint: Some(Paint {
+                text_color: Some("#e8e8e8".into()),
+                text_halo_color: Some("#000000a0".into()),
+                text_halo_width: Some(Float(json!(1.6))),
+                ..Default::default()
+            }),
+        },
+        // names of the places
+        StyleLayer::Symbol {
+            source: Some(PLACES.into()),
+            source_layer: PLACES.into(),
+            minzoom: None,
+            filter: Some(Filter(json!([
+                "all",
+                ["!has", "trip"],
+                ["!has", "pending"],
+                ["!has", "highlighted"]
+            ]))),
+            layout: Layout {
+                text_field: Some(json!(["get", "name"])),
+                text_size: Some(Float(json!(13))),
+                text_anchor: Some(json!("left")),
+                text_offset: Some(json!([0.85, -1.15])),
+                ..Default::default()
+            },
+            paint: Some(Paint {
+                text_color: Some("#ffffff".into()),
+                text_halo_color: Some("#000000b8".into()),
+                text_halo_width: Some(Float(json!(1.6))),
+                ..Default::default()
+            }),
+        },
+        // the name of the highlighted trip, placed before the other names
+        StyleLayer::Symbol {
+            source: Some(PLACES.into()),
+            source_layer: PLACES.into(),
+            minzoom: None,
+            filter: Some(Filter(json!([
+                "all",
+                ["has", "trip"],
+                ["has", "highlighted"]
+            ]))),
+            layout: Layout {
+                text_field: Some(json!(["get", "name"])),
+                text_size: Some(Float(json!(15))),
+                text_anchor: Some(json!("left")),
+                text_offset: Some(json!([0.85, -1.35])),
+                ..Default::default()
+            },
+            paint: Some(Paint {
+                text_color: Some("#e8e8e8".into()),
+                text_halo_color: Some("#000000a0".into()),
+                text_halo_width: Some(Float(json!(1.6))),
+                ..Default::default()
+            }),
+        },
+        // the names of the highlighted places
+        StyleLayer::Symbol {
+            source: Some(PLACES.into()),
+            source_layer: PLACES.into(),
+            minzoom: None,
+            filter: Some(Filter(json!([
+                "all",
+                ["!has", "trip"],
+                ["has", "highlighted"]
+            ]))),
+            layout: Layout {
+                text_field: Some(json!(["get", "name"])),
+                text_size: Some(Float(json!(15))),
+                text_anchor: Some(json!("left")),
+                text_offset: Some(json!([0.85, -1.35])),
+                ..Default::default()
+            },
+            paint: Some(Paint {
+                text_color: Some("#ffffff".into()),
+                text_halo_color: Some("#000000b8".into()),
+                text_halo_width: Some(Float(json!(1.6))),
+                ..Default::default()
+            }),
+        },
+        // a pin on each trip not in the journal yet
         StyleLayer::Symbol {
             source: Some(PLACES.into()),
             source_layer: PLACES.into(),
@@ -132,20 +232,11 @@ fn layers() -> Vec<StyleLayer> {
             ]))),
             layout: Layout {
                 icon_image: Some(json!(TRIP)),
-                text_field: Some(json!(["get", "name"])),
-                text_size: Some(Float(json!(13))),
-                text_anchor: Some(json!("top")),
-                text_offset: Some(json!([0, 0.6])),
                 ..Default::default()
             },
-            paint: Some(Paint {
-                text_color: Some("#707070".into()),
-                text_halo_color: Some("#ffffff".into()),
-                text_halo_width: Some(Float(json!(1.5))),
-                ..Default::default()
-            }),
+            paint: None,
         },
-        // places, a dot on each, named under it
+        // a pin on each place
         StyleLayer::Symbol {
             source: Some(PLACES.into()),
             source_layer: PLACES.into(),
@@ -158,20 +249,11 @@ fn layers() -> Vec<StyleLayer> {
             ]))),
             layout: Layout {
                 icon_image: Some(json!(PLACE)),
-                text_field: Some(json!(["get", "name"])),
-                text_size: Some(Float(json!(13))),
-                text_anchor: Some(json!("top")),
-                text_offset: Some(json!([0, 0.6])),
                 ..Default::default()
             },
-            paint: Some(Paint {
-                text_color: Some("#202020".into()),
-                text_halo_color: Some("#ffffff".into()),
-                text_halo_width: Some(Float(json!(1.5))),
-                ..Default::default()
-            }),
+            paint: None,
         },
-        // the highlighted trip, after the places so that it is placed before them
+        // the highlighted trip's pin, placed before the other pins
         StyleLayer::Symbol {
             source: Some(PLACES.into()),
             source_layer: PLACES.into(),
@@ -183,20 +265,11 @@ fn layers() -> Vec<StyleLayer> {
             ]))),
             layout: Layout {
                 icon_image: Some(json!(HIGHLIGHTED_TRIP)),
-                text_field: Some(json!(["get", "name"])),
-                text_size: Some(Float(json!(15))),
-                text_anchor: Some(json!("top")),
-                text_offset: Some(json!([0, 0.7])),
                 ..Default::default()
             },
-            paint: Some(Paint {
-                text_color: Some("#707070".into()),
-                text_halo_color: Some("#ffffff".into()),
-                text_halo_width: Some(Float(json!(1.5))),
-                ..Default::default()
-            }),
+            paint: None,
         },
-        // the highlighted places, after the others so that their names are placed first
+        // the highlighted places' pins
         StyleLayer::Symbol {
             source: Some(PLACES.into()),
             source_layer: PLACES.into(),
@@ -208,18 +281,9 @@ fn layers() -> Vec<StyleLayer> {
             ]))),
             layout: Layout {
                 icon_image: Some(json!(HIGHLIGHTED)),
-                text_field: Some(json!(["get", "name"])),
-                text_size: Some(Float(json!(15))),
-                text_anchor: Some(json!("top")),
-                text_offset: Some(json!([0, 0.7])),
                 ..Default::default()
             },
-            paint: Some(Paint {
-                text_color: Some("#202020".into()),
-                text_halo_color: Some("#ffffff".into()),
-                text_halo_width: Some(Float(json!(1.5))),
-                ..Default::default()
-            }),
+            paint: None,
         },
         // the place being added, last so that nothing hides it
         StyleLayer::Symbol {
@@ -236,41 +300,82 @@ fn layers() -> Vec<StyleLayer> {
     ]
 }
 
+/// Radius of a pin's head, in points, for the pin of a place.
+const HEAD: f32 = 6.5;
+
+/// How far above its tip the middle of a pin's head is, in points, for the pin of a place.
+const HEIGHT: f32 = 15.0;
+
+/// How much bigger the pin of what is highlighted is.
+const BIGGER: f32 = 1.35;
+
 fn icons() -> [(String, Vec<IconShape>); 5] {
     [
-        (PLACE.to_owned(), dot(5.0, "#d7263d")),
-        (TRIP.to_owned(), ring(5.0, "#d7263d")),
-        (HIGHLIGHTED_TRIP.to_owned(), ring(8.0, "#d7263d")),
-        (HIGHLIGHTED.to_owned(), dot(8.0, "#d7263d")),
-        (PENDING.to_owned(), dot(7.0, "#e06c00")),
+        (PLACE.to_owned(), pin(1.0, "#d7263d")),
+        (TRIP.to_owned(), hollow_pin(1.0, "#d7263d")),
+        (HIGHLIGHTED_TRIP.to_owned(), hollow_pin(BIGGER, "#d7263d")),
+        (HIGHLIGHTED.to_owned(), pin(BIGGER, "#d7263d")),
+        (PENDING.to_owned(), pin(1.0, "#e06c00")),
     ]
 }
 
-/// A dot of `color`, `radius` points from where it stands, outlined in white.
-fn dot(radius: f32, color: &str) -> Vec<IconShape> {
-    let circle = circle(radius);
+/// A pin of `color`, `scale` times the size of a place's, standing on its tip. It is outlined in
+/// white, has a white dot in its head, and casts a shadow.
+fn pin(scale: f32, color: &str) -> Vec<IconShape> {
+    let head = [0.0, -HEIGHT * scale];
     vec![
-        // Twice as wide as the outline, as the dot covers half of it.
-        IconShape::line(circle.clone(), "#ffffff", 3.0),
-        IconShape::fill(circle, color),
+        shadow(scale),
+        // Twice as wide as the outline, as the pin covers half of it.
+        IconShape::line(teardrop(scale), "#ffffff", 2.4),
+        IconShape::fill(teardrop(scale), color),
+        IconShape::fill(ellipse(head, 2.4 * scale, 2.4 * scale), "#ffffff"),
     ]
 }
 
-/// A white dot, `radius` points from where it stands, outlined in `color`.
-fn ring(radius: f32, color: &str) -> Vec<IconShape> {
-    let circle = circle(radius);
+/// A white pin, `scale` times the size of a place's, standing on its tip. It is outlined in
+/// `color`, has a dot of it in its head, and casts a shadow.
+fn hollow_pin(scale: f32, color: &str) -> Vec<IconShape> {
+    let head = [0.0, -HEIGHT * scale];
     vec![
-        IconShape::fill(circle.clone(), "#ffffff"),
-        IconShape::line(circle, color, 2.0),
+        shadow(scale),
+        IconShape::fill(teardrop(scale), "#ffffff"),
+        IconShape::line(teardrop(scale), color, 1.6),
+        IconShape::fill(ellipse(head, 2.4 * scale, 2.4 * scale), color),
     ]
 }
 
-/// Points around a circle, `radius` points from where it stands.
-fn circle(radius: f32) -> Vec<[f32; 2]> {
-    (0..=24)
+/// The shadow a pin `scale` times the size of a place's casts around its tip.
+fn shadow(scale: f32) -> IconShape {
+    IconShape::fill(ellipse([0.0, 0.0], 4.5 * scale, 1.6 * scale), "#00000060")
+}
+
+/// The outline of a pin `scale` times the size of a place's: its tip where it stands, and its
+/// round head above.
+fn teardrop(scale: f32) -> Vec<[f32; 2]> {
+    let (radius, height) = (HEAD * scale, HEIGHT * scale);
+
+    // Where the sides, straight from the tip, touch the head.
+    let turn = (radius / height).acos();
+    let (from, to) = (FRAC_PI_2 + turn, FRAC_PI_2 - turn + TAU);
+
+    let mut points = vec![[0.0, 0.0]];
+    points.extend((0..=32).map(|step| {
+        let angle = from + (to - from) * step as f32 / 32.0;
+        [radius * angle.cos(), -height + radius * angle.sin()]
+    }));
+    points.push([0.0, 0.0]);
+    points
+}
+
+/// Points around an ellipse with its middle at `center`, `width` and `height` points from it.
+fn ellipse(center: [f32; 2], width: f32, height: f32) -> Vec<[f32; 2]> {
+    (0..=32)
         .map(|step| {
-            let angle = step as f32 / 24.0 * std::f32::consts::TAU;
-            [radius * angle.cos(), radius * angle.sin()]
+            let angle = step as f32 / 32.0 * TAU;
+            [
+                center[0] + width * angle.cos(),
+                center[1] + height * angle.sin(),
+            ]
         })
         .collect()
 }
