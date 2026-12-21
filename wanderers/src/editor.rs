@@ -164,8 +164,7 @@ pub fn show(
     journal: &Journal,
     thumbnails: &Thumbnails,
 ) -> Outcome {
-    let mut closed = false;
-    let mut not_a_trip = false;
+    let mut outcome = Outcome::StillOpen;
     let size = (map.size() - egui::Vec2::splat(2. * MARGIN)).min(MOST);
 
     let window = Window::new("Place")
@@ -181,7 +180,7 @@ pub fn show(
         .pivot(Align2::CENTER_CENTER)
         .default_pos(map.center())
         .show(ctx, |ui| {
-            (closed, not_a_trip) = postcard(ui, editing, journal, thumbnails)
+            outcome = postcard(ui, editing, journal, thumbnails)
         });
 
     let center = window.map_or(map.center(), |window| window.response.rect.center());
@@ -201,25 +200,21 @@ pub fn show(
         };
     }
 
-    if not_a_trip {
-        Outcome::NotATrip
-    } else if closed || escaped {
-        Outcome::Close
-    } else {
-        Outcome::StillOpen
+    match outcome {
+        Outcome::StillOpen if escaped => Outcome::Close,
+        outcome => outcome,
     }
 }
 
 /// The photo shown filling the window. Over it: the name and date at the bottom left, the photos
 /// at the bottom right, and buttons to close and for more at the top right. A suggested place also
-/// has buttons to add it or say it was no trip at the top left. Returns whether to close, and
-/// whether it was no trip.
+/// has buttons to add it or say it was no trip at the top left.
 fn postcard(
     ui: &mut Ui,
     editing: &mut Editing,
     journal: &Journal,
     thumbnails: &Thumbnails,
-) -> (bool, bool) {
+) -> Outcome {
     let all = ui.available_rect_before_wrap();
     ui.allocate_rect(all, Sense::hover());
 
@@ -250,7 +245,14 @@ fn postcard(
     arrows(ui, editing, all);
     about(ui, editing, all);
     row(ui, editing, journal, thumbnails, all);
-    (closed, not_a_trip)
+
+    if not_a_trip {
+        Outcome::NotATrip
+    } else if closed {
+        Outcome::Close
+    } else {
+        Outcome::StillOpen
+    }
 }
 
 /// For a suggested place: where it comes from, and buttons to add it as it is or to say it was no
