@@ -5,7 +5,8 @@
 //! survives a load-save round trip untouched. Each feature's `id` is the place's UUID. Home, once
 //! set, is a `home` member of the collection, as `[longitude, latitude]`. Times which are not
 //! trips are a `not_trips` member, as pairs of the first and the last moment, such as
-//! `["2025-07-12T10:00:00", "2025-07-15T13:05:00"]`.
+//! `["2025-07-12T10:00:00", "2025-07-15T13:05:00"]`. Journeys are a `journeys` member, as objects
+//! with their own `id`, and a place on one has the journey's `id` as its `journey` property.
 //!
 //! The journal can live at the top of a folder of photos, which its places then refer to by their
 //! paths within it.
@@ -25,6 +26,11 @@ const DATE: &str = "date";
 const PHOTOS: &str = "photos";
 const HOME: &str = "home";
 const NOT_TRIPS: &str = "not_trips";
+const JOURNEYS: &str = "journeys";
+const JOURNEY: &str = "journey";
+const JOURNEY_ID: &str = "id";
+const FIRST: &str = "first";
+const LAST: &str = "last";
 
 /// Name of the journal in a folder.
 const FILE_NAME: &str = "wanderers.geojson";
@@ -43,6 +49,9 @@ pub struct Place {
     /// Paths within the journal's folder, with `/` between folders.
     pub photos: Vec<String>,
 
+    /// The journey the place was visited on, by its id.
+    pub journey: Option<Uuid>,
+
     /// Properties we do not understand, kept so that saving does not destroy them.
     unknown_properties: JsonObject,
 }
@@ -55,6 +64,7 @@ impl Place {
             name: name.into(),
             date: None,
             photos: Vec::new(),
+            journey: None,
             unknown_properties: JsonObject::new(),
         }
     }
@@ -79,42 +89,14 @@ impl Place {
 
         let mut properties = feature.properties.unwrap_or_default();
 
-        let name = properties
-            .remove(NAME)
-            .and_then(|name| match name {
-                serde_json::Value::String(name) => Some(name),
-                // A number is still a reasonable label, whereas `null` is not.
-                other => (!other.is_null()).then(|| other.to_string()),
-            })
-            .unwrap_or_default();
-
-        // One which cannot be read stays among the unknown properties, so that it is saved back.
-        let date = match properties.get(DATE) {
-            Some(serde_json::Value::String(date)) => date.parse().ok(),
-            _ => None,
-        };
-        if date.is_some() {
-            properties.remove(DATE);
-        }
-
-        let photos = match properties.get(PHOTOS) {
-            Some(serde_json::Value::Array(photos)) => photos
-                .iter()
-                .map(|photo| photo.as_str().map(str::to_owned))
-                .collect::<Option<Vec<_>>>(),
-            _ => None,
-        };
-        if photos.is_some() {
-            properties.remove(PHOTOS);
-        }
-
         Some(Self {
             // Places from before ids, and ids given by other tools, get a new one.
             id: id.unwrap_or_else(Uuid::new_v4),
             position: lon_lat(longitude, latitude),
-            name,
-            date,
-            photos: photos.unwrap_or_default(),
+            name: take_name(&mut properties),
+            date: take(&mut properties, DATE),
+            photos: take_photos(&mut properties),
+            journey: take(&mut properties, JOURNEY),
             unknown_properties: properties,
         })
     }
@@ -128,6 +110,9 @@ impl Place {
         if !self.photos.is_empty() {
             properties.insert(PHOTOS.to_owned(), self.photos.clone().into());
         }
+        if let Some(journey) = self.journey {
+            properties.insert(JOURNEY.to_owned(), journey.to_string().into());
+        }
 
         Feature {
             id: Some(Id::String(self.id.to_string())),
@@ -138,10 +123,97 @@ impl Place {
     }
 }
 
-/// All the places, and where they came from.
+/// A journey away from home, such as a week on an island, on which places were visited.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Journey {
+    /// Stays the same across saves. No two journeys in a journal have the same one.
+    pub id: Uuid,
+    pub name: String,
+
+    /// The first and the last day of the journey. Saved as `YYYY-MM-DD`.
+    pub first: Option<Date>,
+    pub last: Option<Date>,
+
+    /// Photos of the journey which are in none of its places, such as those which do not tell
+    /// where they were taken. Paths within the journal's folder, with `/` between folders.
+    pub photos: Vec<String>,
+
+    /// Members we do not understand, kept so that saving does not destroy them.
+    unknown_members: JsonObject,
+}
+
+impl Journey {
+    fn from_object(mut members: JsonObject) -> Self {
+        Self {
+            // Journeys written by hand, and ids given by other tools, get a new one.
+            id: take(&mut members, JOURNEY_ID).unwrap_or_else(Uuid::new_v4),
+            name: take_name(&mut members),
+            first: take(&mut members, FIRST),
+            last: take(&mut members, LAST),
+            photos: take_photos(&mut members),
+            unknown_members: members,
+        }
+    }
+
+    fn to_object(&self) -> JsonObject {
+        let mut members = self.unknown_members.clone();
+        members.insert(JOURNEY_ID.to_owned(), self.id.to_string().into());
+        members.insert(NAME.to_owned(), self.name.to_owned().into());
+        if let Some(first) = self.first {
+            members.insert(FIRST.to_owned(), first.to_string().into());
+        }
+        if let Some(last) = self.last {
+            members.insert(LAST.to_owned(), last.to_string().into());
+        }
+        if !self.photos.is_empty() {
+            members.insert(PHOTOS.to_owned(), self.photos.clone().into());
+        }
+        members
+    }
+}
+
+/// The name in `object`, taken out of it. A name which is not text is written out as text.
+fn take_name(object: &mut JsonObject) -> String {
+    object
+        .remove(NAME)
+        .and_then(|name| match name {
+            serde_json::Value::String(name) => Some(name),
+            // A number is still a reasonable label, whereas `null` is not.
+            other => (!other.is_null()).then(|| other.to_string()),
+        })
+        .unwrap_or_default()
+}
+
+/// The text at `key` in `object`, read as a `T`, and taken out of it. One which cannot be read
+/// stays in it, so that it is saved back.
+fn take<T: std::str::FromStr>(object: &mut JsonObject, key: &str) -> Option<T> {
+    let value = object.get(key)?.as_str()?.parse().ok()?;
+    object.remove(key);
+    Some(value)
+}
+
+/// The photos in `object`, taken out of it. Ones which cannot be read stay in it, so that they are
+/// saved back.
+fn take_photos(object: &mut JsonObject) -> Vec<String> {
+    let photos = match object.get(PHOTOS) {
+        Some(serde_json::Value::Array(photos)) => photos
+            .iter()
+            .map(|photo| photo.as_str().map(str::to_owned))
+            .collect::<Option<Vec<_>>>(),
+        _ => None,
+    };
+    if photos.is_some() {
+        object.remove(PHOTOS);
+    }
+    photos.unwrap_or_default()
+}
+
+/// All the places and journeys, and where they came from.
+#[derive(Default)]
 pub struct Journal {
     pub path: PathBuf,
     pub places: Vec<Place>,
+    pub journeys: Vec<Journey>,
 
     /// Where the traveller lives, so that trips are what is away from it.
     pub home: Option<Position>,
@@ -164,6 +236,7 @@ impl Journal {
         let (places, members) = parse(&contents)?;
         Ok(Self {
             places,
+            journeys: journeys(&members)?,
             home: home(&members),
             not_trips: not_trips(&members),
             path,
@@ -190,7 +263,7 @@ impl Journal {
             fs::create_dir_all(directory)?;
         }
 
-        let contents = serialize(&self.places, self.home, &self.not_trips);
+        let contents = self.serialize();
 
         // Renaming over the old file is atomic, so a crash mid-save leaves the previous
         // journal intact instead of a half-written one.
@@ -207,6 +280,39 @@ impl Journal {
         }
 
         Ok(())
+    }
+
+    fn serialize(&self) -> String {
+        let mut members = JsonObject::new();
+        if let Some(home) = self.home {
+            members.insert(HOME.to_owned(), vec![home.x(), home.y()].into());
+        }
+        if !self.not_trips.is_empty() {
+            let spans = self
+                .not_trips
+                .iter()
+                .map(|span| span.map(|moment| moment.to_string()).to_vec())
+                .collect::<Vec<_>>();
+            members.insert(NOT_TRIPS.to_owned(), spans.into());
+        }
+        if !self.journeys.is_empty() {
+            let journeys = self
+                .journeys
+                .iter()
+                .map(|journey| serde_json::Value::Object(journey.to_object()))
+                .collect::<Vec<_>>();
+            members.insert(JOURNEYS.to_owned(), journeys.into());
+        }
+
+        let collection = FeatureCollection {
+            bbox: None,
+            features: self.places.iter().map(Place::to_feature).collect(),
+            foreign_members: (!members.is_empty()).then_some(members),
+        };
+
+        // Pretty printed, because a journal is something one might want to read, diff or edit by
+        // hand.
+        format!("{:#}\n", GeoJson::FeatureCollection(collection))
     }
 }
 
@@ -268,28 +374,21 @@ fn not_trips(members: &JsonObject) -> Vec<[DateTime; 2]> {
         .collect()
 }
 
-fn serialize(places: &[Place], home: Option<Position>, not_trips: &[[DateTime; 2]]) -> String {
-    let mut members = JsonObject::new();
-    if let Some(home) = home {
-        members.insert(HOME.to_owned(), vec![home.x(), home.y()].into());
-    }
-    if !not_trips.is_empty() {
-        let spans = not_trips
-            .iter()
-            .map(|span| span.map(|moment| moment.to_string()).to_vec())
-            .collect::<Vec<_>>();
-        members.insert(NOT_TRIPS.to_owned(), spans.into());
-    }
-
-    let collection = FeatureCollection {
-        bbox: None,
-        features: places.iter().map(Place::to_feature).collect(),
-        foreign_members: (!members.is_empty()).then_some(members),
+/// The `journeys` member of a journal. Entries which are not objects are left out.
+fn journeys(members: &JsonObject) -> Result<Vec<Journey>, Error> {
+    let Some(entries) = members.get(JOURNEYS).and_then(serde_json::Value::as_array) else {
+        return Ok(Vec::new());
     };
+    let journeys: Vec<Journey> = entries
+        .iter()
+        .filter_map(|entry| Some(Journey::from_object(entry.as_object()?.clone())))
+        .collect();
 
-    // Pretty printed, because a journal is something one might want to read, diff or edit by
-    // hand.
-    format!("{:#}\n", GeoJson::FeatureCollection(collection))
+    let mut ids = HashSet::new();
+    if let Some(journey) = journeys.iter().find(|journey| !ids.insert(journey.id)) {
+        return Err(Error::RepeatedJourneyId(journey.id));
+    }
+    Ok(journeys)
 }
 
 /// The journal in `path`, if it is a folder, and `path` itself otherwise.
@@ -319,6 +418,9 @@ pub enum Error {
 
     #[error("more than one place in the journal has the id {0}")]
     RepeatedId(Uuid),
+
+    #[error("more than one journey in the journal has the id {0}")]
+    RepeatedJourneyId(Uuid),
 }
 
 #[cfg(test)]
@@ -340,6 +442,14 @@ mod tests {
             }
         ]
     }"#;
+
+    /// A journal of `places`, and nothing else.
+    fn of(places: Vec<Place>) -> Journal {
+        Journal {
+            places,
+            ..Default::default()
+        }
+    }
 
     #[test]
     fn places_are_read_from_a_feature_collection() {
@@ -366,7 +476,7 @@ mod tests {
     #[test]
     fn places_survive_a_round_trip() {
         let places = parse(SAMPLE).unwrap().0;
-        assert_eq!(parse(&serialize(&places, None, &[])).unwrap().0, places);
+        assert_eq!(parse(&of(places.clone()).serialize()).unwrap().0, places);
     }
 
     #[test]
@@ -375,9 +485,11 @@ mod tests {
             .join(format!("wanderers-{}", std::process::id()))
             .join("journal.geojson");
 
+        let (journey, timanfaya) = lanzarote();
         let journal = Journal {
             path: path.to_owned(),
-            places: vec![Place::new(lon_lat(17.0321, 51.1101), "Rynek")],
+            places: vec![Place::new(lon_lat(17.0321, 51.1101), "Rynek"), timanfaya],
+            journeys: vec![journey],
             home: Some(lon_lat(17.03, 51.11)),
             not_trips: vec![[
                 jiff::civil::date(2025, 7, 12).at(10, 0, 0, 0),
@@ -388,12 +500,13 @@ mod tests {
 
         let loaded = Journal::load(&path).unwrap();
         assert_eq!(loaded.places, journal.places);
+        assert_eq!(loaded.journeys, journal.journeys);
         assert_eq!(loaded.home, journal.home);
         assert_eq!(loaded.not_trips, journal.not_trips);
 
         // Saving again has to overwrite the journal, not append to it.
         journal.save().unwrap();
-        assert_eq!(Journal::load(&path).unwrap().places.len(), 1);
+        assert_eq!(Journal::load(&path).unwrap().places.len(), 2);
 
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
@@ -416,7 +529,7 @@ mod tests {
             }]
         }"#;
 
-        let saved = serialize(&parse(from_the_future).unwrap().0, None, &[]);
+        let saved = of(parse(from_the_future).unwrap().0).serialize();
         let json: serde_json::Value = serde_json::from_str(&saved).unwrap();
         let properties = &json["features"][0]["properties"];
 
@@ -479,7 +592,7 @@ mod tests {
 
     /// The place's feature, as it is saved.
     fn saved(place: &Place) -> serde_json::Value {
-        let saved = serialize(std::slice::from_ref(place), None, &[]);
+        let saved = of(vec![place.clone()]).serialize();
         let json: serde_json::Value = serde_json::from_str(&saved).unwrap();
         json["features"][0].clone()
     }
@@ -615,9 +728,7 @@ mod tests {
     fn photos_are_found_next_to_the_journal() {
         let journal = Journal {
             path: PathBuf::from("/nas/photos/wanderers.geojson"),
-            places: Vec::new(),
-            home: None,
-            not_trips: Vec::new(),
+            ..Default::default()
         };
 
         assert_eq!(
@@ -639,7 +750,7 @@ mod tests {
 
     #[test]
     fn a_journal_without_home_or_times_which_are_not_trips_is_saved_without_them() {
-        let json: serde_json::Value = serde_json::from_str(&serialize(&[], None, &[])).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&of(Vec::new()).serialize()).unwrap();
 
         assert!(json.get("home").is_none());
         assert!(json.get("not_trips").is_none());
@@ -657,6 +768,158 @@ mod tests {
         });
 
         assert_eq!(not_trips(journal.as_object().unwrap()).len(), 1);
+    }
+
+    /// A week on Lanzarote, and a place visited on it.
+    fn lanzarote() -> (Journey, Place) {
+        let journey = Journey {
+            id: Uuid::new_v4(),
+            name: "Lanzarote".to_owned(),
+            first: Some(jiff::civil::date(2026, 11, 2)),
+            last: Some(jiff::civil::date(2026, 11, 9)),
+            photos: vec!["2026/Lanzarote/IMG_0398.jpg".to_owned()],
+            unknown_members: JsonObject::new(),
+        };
+
+        let mut place = Place::new(lon_lat(-13.75, 29.01), "Timanfaya");
+        place.date = Some(jiff::civil::date(2026, 11, 4));
+        place.journey = Some(journey.id);
+        (journey, place)
+    }
+
+    /// The journal, as it is saved.
+    fn json(journal: &Journal) -> serde_json::Value {
+        serde_json::from_str(&journal.serialize()).unwrap()
+    }
+
+    /// The journeys of a journal with only a `journeys` member, holding `journeys`.
+    fn with_journeys(journeys: serde_json::Value) -> Result<Vec<Journey>, Error> {
+        let journal = serde_json::json!({ "journeys": journeys });
+        self::journeys(journal.as_object().unwrap())
+    }
+
+    #[test]
+    fn a_journey_is_saved_beside_the_places_which_name_it() {
+        let (journey, place) = lanzarote();
+        let mut journal = of(vec![place]);
+        journal.journeys = vec![journey.clone()];
+
+        let json = json(&journal);
+
+        assert_eq!(
+            json["journeys"],
+            serde_json::json!([{
+                "id": journey.id.to_string(),
+                "name": "Lanzarote",
+                "first": "2026-11-02",
+                "last": "2026-11-09",
+                "photos": ["2026/Lanzarote/IMG_0398.jpg"]
+            }])
+        );
+        assert_eq!(
+            json["features"][0]["properties"]["journey"],
+            journey.id.to_string()
+        );
+    }
+
+    #[test]
+    fn journeys_survive_a_round_trip() {
+        let (journey, place) = lanzarote();
+        let mut journal = of(vec![place]);
+        journal.journeys = vec![journey];
+
+        let saved = journal.serialize();
+        let (places, members) = parse(&saved).unwrap();
+
+        assert_eq!(places, journal.places);
+        assert_eq!(journeys(&members).unwrap(), journal.journeys);
+    }
+
+    #[test]
+    fn a_journal_without_journeys_is_saved_without_them() {
+        assert!(json(&of(Vec::new())).get("journeys").is_none());
+    }
+
+    #[test]
+    fn places_can_have_no_journey() {
+        let place = with_properties(r#"{ "name": "Rynek" }"#);
+
+        assert_eq!(place.journey, None);
+        assert!(saved(&place)["properties"].get("journey").is_none());
+    }
+
+    /// Such as one written by hand, which is not ours to throw away.
+    #[test]
+    fn a_journey_of_a_place_which_cannot_be_read_is_kept_as_it_is() {
+        let place = with_properties(r#"{ "name": "Rynek", "journey": "Lanzarote" }"#);
+
+        assert_eq!(place.journey, None);
+        assert_eq!(saved(&place)["properties"]["journey"], "Lanzarote");
+    }
+
+    /// The whole point of picking a schema-less format, as for places.
+    #[test]
+    fn members_of_a_journey_from_a_newer_version_are_not_dropped() {
+        let journeys = with_journeys(serde_json::json!([{
+            "id": ID,
+            "name": "Lanzarote",
+            "first": "2026-11-02",
+            "cover": "2026/Lanzarote/IMG_0412.jpg"
+        }]))
+        .unwrap();
+        let mut journal = of(Vec::new());
+        journal.journeys = journeys;
+
+        let json = json(&journal);
+
+        assert_eq!(json["journeys"][0]["cover"], "2026/Lanzarote/IMG_0412.jpg");
+        assert_eq!(json["journeys"][0]["first"], "2026-11-02");
+    }
+
+    /// Such as one written by hand.
+    #[test]
+    fn a_journey_without_an_id_gets_one() {
+        let journeys = with_journeys(serde_json::json!([
+            { "name": "Lanzarote" },
+            { "id": 7, "name": "Tenerife" }
+        ]))
+        .unwrap();
+
+        assert_ne!(journeys[0].id, journeys[1].id);
+        let mut journal = of(Vec::new());
+        journal.journeys = journeys.clone();
+        assert_eq!(
+            json(&journal)["journeys"][1]["id"],
+            journeys[1].id.to_string()
+        );
+    }
+
+    #[test]
+    fn a_journey_is_read_with_its_days_and_photos() {
+        let journeys = with_journeys(serde_json::json!([{
+            "id": ID,
+            "name": "Lanzarote",
+            "first": "2026-11-02",
+            "last": "2026-11-09",
+            "photos": ["2026/Lanzarote/IMG_0398.jpg"]
+        }]))
+        .unwrap();
+
+        assert_eq!(journeys[0].id.to_string(), ID);
+        assert_eq!(journeys[0].name, "Lanzarote");
+        assert_eq!(journeys[0].first, Some(jiff::civil::date(2026, 11, 2)));
+        assert_eq!(journeys[0].last, Some(jiff::civil::date(2026, 11, 9)));
+        assert_eq!(journeys[0].photos, ["2026/Lanzarote/IMG_0398.jpg"]);
+    }
+
+    #[test]
+    fn a_repeated_journey_id_is_reported() {
+        let journey = serde_json::json!({ "id": ID, "name": "Lanzarote" });
+
+        assert!(matches!(
+            with_journeys(serde_json::json!([journey, journey])),
+            Err(Error::RepeatedJourneyId(id)) if id.to_string() == ID
+        ));
     }
 
     #[test]

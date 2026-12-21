@@ -228,7 +228,7 @@ mod tests {
             path: "wanderers.geojson".into(),
             places,
             home: Some(wroclaw()),
-            not_trips: Vec::new(),
+            ..Default::default()
         }
     }
 

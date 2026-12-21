@@ -378,9 +378,7 @@ mod tests {
         fn journal(&self) -> Journal {
             Journal {
                 path: self.0.join("wanderers.geojson"),
-                places: Vec::new(),
-                home: None,
-                not_trips: Vec::new(),
+                ..Default::default()
             }
         }
     }
