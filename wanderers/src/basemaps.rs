@@ -9,7 +9,7 @@ use walkers::{
 };
 use walkers_extras::pmtiles_files;
 
-use crate::places::Places;
+use crate::places::{Places, Tone};
 
 /// What OpenFreeMap's tiles are called in the styles drawing them.
 const OPENMAPTILES: &str = "openmaptiles";
@@ -30,6 +30,7 @@ pub struct Basemaps {
 
 struct Basemap {
     name: String,
+    tone: Tone,
     build: Build,
 
     /// `None` until first needed.
@@ -50,10 +51,12 @@ impl Basemaps {
     fn add(
         &mut self,
         name: impl Into<String>,
+        tone: Tone,
         build: impl Fn(&egui::Context, &Places) -> StyledSources + 'static,
     ) {
         self.available.push(Basemap {
             name: name.into(),
+            tone,
             build: Box::new(build),
             built: None,
         });
@@ -85,9 +88,9 @@ impl Basemaps {
     pub fn get_mut(&mut self, index: usize) -> Option<&mut StyledSources> {
         let basemap = self.available.get_mut(index)?;
         Some(
-            basemap
-                .built
-                .get_or_insert_with(|| (basemap.build)(&self.egui_ctx, &self.places)),
+            basemap.built.get_or_insert_with(|| {
+                (basemap.build)(&self.egui_ctx, &self.places.on(basemap.tone))
+            }),
         )
     }
 
@@ -126,25 +129,33 @@ fn cache_dir() -> Option<PathBuf> {
 pub fn basemaps(egui_ctx: egui::Context, places: Places) -> Basemaps {
     let mut basemaps = Basemaps::new(egui_ctx, places);
 
-    basemaps.add("OpenFreeMap with relief (dark)", |ctx, places| {
-        relief(Palette::soft_dark(), ctx, places)
-    });
-    basemaps.add("OpenFreeMap with relief (light)", |ctx, places| {
-        relief(Palette::soft_light(), ctx, places)
-    });
-    basemaps.add("OpenFreeMap (dark)", |ctx, places| {
+    basemaps.add(
+        "OpenFreeMap with relief (dark)",
+        Tone::Dark,
+        |ctx, places| relief(Palette::soft_dark(), ctx, places),
+    );
+    basemaps.add(
+        "OpenFreeMap with relief (light)",
+        Tone::Light,
+        |ctx, places| relief(Palette::soft_light(), ctx, places),
+    );
+    basemaps.add("OpenFreeMap (dark)", Tone::Dark, |ctx, places| {
         let style = Waymark::new(Palette::soft_dark())
             .detail(Detail::quiet())
             .build();
         http(OPENMAPTILES, sources::OpenFreeMap, style, ctx, places)
     });
-    basemaps.add("OpenFreeMap (light)", |ctx, places| {
+    basemaps.add("OpenFreeMap (light)", Tone::Light, |ctx, places| {
         let style = Waymark::new(Palette::soft_light())
             .detail(Detail::quiet())
             .build();
         http(OPENMAPTILES, sources::OpenFreeMap, style, ctx, places)
     });
-    basemaps.add("OpenFreeMap over Geoportal", openfreemap_over_geoportal);
+    basemaps.add(
+        "OpenFreeMap over Geoportal",
+        Tone::Dark,
+        openfreemap_over_geoportal,
+    );
 
     // See `just openfreemap-dolnoslaskie` and `just protomaps-dolnoslaskie` in `walkers` for
     // ways of getting a file. A file follows one schema, so only some of these draw anything:
@@ -155,12 +166,12 @@ pub fn basemaps(egui_ctx: egui::Context, places: Places) -> Basemaps {
         &mut basemaps,
         &files,
         &[
-            ("dark", OPENMAPTILES, || {
+            ("dark", OPENMAPTILES, Tone::Dark, || {
                 Waymark::new(Palette::soft_dark())
                     .detail(Detail::quiet())
                     .build()
             }),
-            ("light", OPENMAPTILES, || {
+            ("light", OPENMAPTILES, Tone::Light, || {
                 Waymark::new(Palette::soft_light())
                     .detail(Detail::quiet())
                     .build()
@@ -168,22 +179,26 @@ pub fn basemaps(egui_ctx: egui::Context, places: Places) -> Basemaps {
         ],
     );
 
-    basemaps.add("OpenFreeMap (bright)", |ctx, places| {
+    basemaps.add("OpenFreeMap (bright)", Tone::Light, |ctx, places| {
         let style = Style::openfreemap_bright();
         http(OPENMAPTILES, sources::OpenFreeMap, style, ctx, places)
     });
-    basemaps.add("OpenStreetMap", |ctx, places| {
+    basemaps.add("OpenStreetMap", Tone::Light, |ctx, places| {
         raster(sources::OpenStreetMap, ctx, places)
     });
-    basemaps.add("OpenStreetMap with Geoportal", openstreetmap_with_geoportal);
-    basemaps.add("OpenTopoMap", |ctx, places| {
+    basemaps.add(
+        "OpenStreetMap with Geoportal",
+        Tone::Light,
+        openstreetmap_with_geoportal,
+    );
+    basemaps.add("OpenTopoMap", Tone::Light, |ctx, places| {
         raster(
             sources::OpenTopoMap(sources::OpenTopoServer::A),
             ctx,
             places,
         )
     });
-    basemaps.add("Geoportal", |ctx, places| {
+    basemaps.add("Geoportal", Tone::Dark, |ctx, places| {
         raster(sources::Geoportal, ctx, places)
     });
 
@@ -193,10 +208,30 @@ pub fn basemaps(egui_ctx: egui::Context, places: Places) -> Basemaps {
         &mut basemaps,
         &files,
         &[
-            ("bright", OPENMAPTILES, Style::openfreemap_bright),
-            ("Protomaps dark", PROTOMAPS, Style::protomaps_dark),
-            ("Protomaps dark vis", PROTOMAPS, Style::protomaps_dark_vis),
-            ("Protomaps light", PROTOMAPS, Style::protomaps_light),
+            (
+                "bright",
+                OPENMAPTILES,
+                Tone::Light,
+                Style::openfreemap_bright,
+            ),
+            (
+                "Protomaps dark",
+                PROTOMAPS,
+                Tone::Dark,
+                Style::protomaps_dark,
+            ),
+            (
+                "Protomaps dark vis",
+                PROTOMAPS,
+                Tone::Dark,
+                Style::protomaps_dark_vis,
+            ),
+            (
+                "Protomaps light",
+                PROTOMAPS,
+                Tone::Light,
+                Style::protomaps_light,
+            ),
         ],
     );
 
@@ -208,6 +243,7 @@ pub fn basemaps(egui_ctx: egui::Context, places: Places) -> Basemaps {
             .into_owned();
         basemaps.add(
             format!("{name} with Geoportal (Protomaps dark)"),
+            Tone::Dark,
             move |ctx, places| pmtiles_with_geoportal(&path, ctx, places),
         );
     }
@@ -215,17 +251,17 @@ pub fn basemaps(egui_ctx: egui::Context, places: Places) -> Basemaps {
     basemaps
 }
 
-/// A style's name, what it calls the tiles it draws, and how to build it.
-type NamedStyle<'a> = (&'a str, &'static str, fn() -> Style);
+/// A style's name, what it calls the tiles it draws, how light it is, and how to build it.
+type NamedStyle<'a> = (&'a str, &'static str, Tone, fn() -> Style);
 
 /// Each of `files` in each of `styles`, named after the file and the style.
 fn add_pmtiles_basemaps(basemaps: &mut Basemaps, files: &[PathBuf], styles: &[NamedStyle]) {
     for path in files {
         let name = path.file_stem().unwrap_or_default().to_string_lossy();
 
-        for &(shade, source, style) in styles {
+        for &(shade, source, tone, style) in styles {
             let path = path.to_owned();
-            basemaps.add(format!("{name} ({shade})"), move |ctx, places| {
+            basemaps.add(format!("{name} ({shade})"), tone, move |ctx, places| {
                 pmtiles(&path, source, style(), ctx, places)
             });
         }
@@ -363,12 +399,22 @@ fn add_mapbox_basemaps(basemaps: &mut Basemaps) {
     };
 
     let styles = [
-        ("Mapbox streets", sources::MapboxStyle::Streets, false),
-        ("Mapbox satellite", sources::MapboxStyle::Satellite, true),
+        (
+            "Mapbox streets",
+            sources::MapboxStyle::Streets,
+            false,
+            Tone::Light,
+        ),
+        (
+            "Mapbox satellite",
+            sources::MapboxStyle::Satellite,
+            true,
+            Tone::Dark,
+        ),
     ];
 
-    for (name, style, high_resolution) in styles {
-        basemaps.add(name, move |ctx, places| {
+    for (name, style, high_resolution, tone) in styles {
+        basemaps.add(name, tone, move |ctx, places| {
             let source = sources::Mapbox {
                 style,
                 access_token: token.to_owned(),
