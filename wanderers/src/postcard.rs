@@ -25,9 +25,6 @@ const GAP: f32 = 6.;
 /// How far the frame of the photo shown reaches past it, in points.
 const FRAMED: f32 = 2.;
 
-/// Height of the name and day of a place over its photos, in points.
-const HEADER: f32 = 46.;
-
 /// Narrowest the name of a place over its photos gets, in points.
 const HEADER_WIDTH: f32 = 110.;
 
@@ -457,17 +454,8 @@ fn front(
     arrows(ui, postcard, all);
 
     let focus = postcard.focus.take();
-    let height = PHOTO
-        + if postcard.journey.places.len() > 1 {
-            HEADER
-        } else {
-            0.
-        };
     // Across the whole window, so that the photos scroll out at its edges.
-    let bottom = Rect::from_min_max(
-        pos2(all.left(), all.bottom() - 16. - height - FRAMED),
-        pos2(all.right(), all.bottom() - 16. + FRAMED),
-    );
+    let bottom = all.with_max_y(all.bottom() - 16. + FRAMED);
     let done = strip(
         ui,
         postcard,
@@ -477,8 +465,8 @@ fn front(
         focus == Some(Focus::Place),
     );
     let above = Rect::from_min_max(
-        pos2(all.left() + 24., bottom.top() - 140.),
-        pos2(all.center().x + 60., bottom.top() - 14.),
+        pos2(all.left() + 24., done.top - 140.),
+        pos2(all.center().x + 60., done.top - 14.),
     );
     let naming = about(
         ui,
@@ -523,7 +511,7 @@ fn from_photos(ui: &mut Ui, postcard: &mut Postcard, left_top: Pos2) -> bool {
     let mut not_a_journey = false;
     let rect = Rect::from_min_size(left_top, vec2(400., 32.));
     let layout = Layout::left_to_right(Align::Center);
-    ui.scope_builder(UiBuilder::new().max_rect(rect).layout(layout), |ui| {
+    over(ui, UiBuilder::new().max_rect(rect).layout(layout), |ui| {
         dark_buttons(ui);
         ui.label(RichText::new("From your photos").color(Color32::from_white_alpha(210)));
         ui.add_space(4.);
@@ -533,6 +521,12 @@ fn from_photos(ui: &mut Ui, postcard: &mut Postcard, left_top: Pos2) -> bool {
         not_a_journey = ui.button("Not a journey").clicked();
     });
     not_a_journey
+}
+
+/// Lays out `add` where `builder` places it over the photo, taking no room in `ui`. What is over
+/// the photo would otherwise make the window grow, if it reached past it.
+fn over<R>(ui: &mut Ui, builder: UiBuilder, add: impl FnOnce(&mut Ui) -> R) -> R {
+    add(&mut ui.new_child(builder))
 }
 
 /// Buttons in `ui` which let the photo under them show through.
@@ -652,7 +646,7 @@ fn arrows(ui: &mut Ui, postcard: &mut Postcard, rect: Rect) {
 /// takes the keyboard if `focus`. Returns whether the name has the keyboard.
 fn about(ui: &mut Ui, journey: &mut Journey, rect: Rect, focus: bool) -> bool {
     let layout = Layout::bottom_up(Align::Min);
-    ui.scope_builder(UiBuilder::new().max_rect(rect).layout(layout), |ui| {
+    over(ui, UiBuilder::new().max_rect(rect).layout(layout), |ui| {
         ui.spacing_mut().item_spacing.y = 6.;
         let days = days(ui, journey);
         outline(ui, &days);
@@ -671,7 +665,6 @@ fn about(ui: &mut Ui, journey: &mut Journey, rect: Rect, focus: bool) -> bool {
         outline(ui, &name);
         name.has_focus()
     })
-    .inner
 }
 
 /// The journey's days, written out, which open calendars. A journey of one day has a button to
@@ -745,6 +738,9 @@ struct Strip {
 
     /// A place's name has the keyboard.
     typing: bool,
+
+    /// Where the strip starts, as it is as tall as what is in it.
+    top: f32,
 }
 
 /// The photos of all the places in one row along the bottom of `rect`, which scrolls to the photo
@@ -770,9 +766,16 @@ fn strip(
     let journey = postcard.journey.name.clone();
     let places = &mut postcard.journey.places;
     let headers = places.len() > 1;
-    let height = rect.height() - 2. * FRAMED;
+    let mut dividers = Vec::new();
 
-    ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
+    // As tall as it was the last time, along the bottom of `rect`, as how tall it is shows only
+    // once it is laid out.
+    let tall = id.with("tall");
+    let height = ui.data(|data| data.get_temp(tall)).unwrap_or(PHOTO);
+    let rect = rect.with_min_y(rect.bottom() - height);
+    done.top = rect.top();
+
+    let laid_out = over(ui, UiBuilder::new().max_rect(rect), |ui| {
         ScrollArea::horizontal().id_salt(id).show(ui, |ui| {
             // Lined up with the journey's name, and with room for the frame of the photo shown.
             let margin = Margin::symmetric(24, FRAMED as i8);
@@ -783,7 +786,7 @@ fn strip(
                     let count = places.len();
                     for (index, place) in places.iter_mut().enumerate() {
                         if index > 0 {
-                            divider(ui, height);
+                            dividers.push(divider(ui));
                         }
                         let current = index == shown.0;
                         let group = ui.push_id(place.id, |ui| {
@@ -851,7 +854,7 @@ fn strip(
                             }
                         }
                     }
-                    divider(ui, height);
+                    dividers.push(divider(ui));
                     if ghost(ui, "＋ Place", 2. * PHOTO)
                         .on_hover_text("Put a pin on the map for another place")
                         .clicked()
@@ -859,9 +862,23 @@ fn strip(
                         done.add_place = true;
                     }
                 });
+
+                // As tall as the places, which is known only once they are laid out.
+                let row = ui.min_rect();
+                for x in dividers {
+                    let line = Rect::from_x_y_ranges(x..=x + 1., row.y_range());
+                    ui.painter()
+                        .rect_filled(line, 0., Color32::from_white_alpha(70));
+                }
             });
         });
+        ui.min_rect().height()
     });
+    if laid_out != height {
+        ui.data_mut(|data| data.insert_temp(tall, laid_out));
+        ui.ctx()
+            .request_discard("the strip of photos changed its height");
+    }
     done
 }
 
@@ -920,11 +937,10 @@ fn header(
     name
 }
 
-/// A thin line between the places in the strip, `height` tall.
-fn divider(ui: &mut Ui, height: f32) {
-    let (rect, _) = ui.allocate_exact_size(vec2(1., height), Sense::hover());
-    ui.painter()
-        .rect_filled(rect, 0., Color32::from_white_alpha(70));
+/// Room for a thin line between the places in the strip. Returns where it goes across.
+fn divider(ui: &mut Ui) -> f32 {
+    let (rect, _) = ui.allocate_exact_size(vec2(1., 0.), Sense::hover());
+    rect.left()
 }
 
 /// A tile as tall as a photo and `width` wide, with `text` in it, to add something.
@@ -1138,6 +1154,42 @@ mod tests {
 
         assert_eq!(asked.question, "Take DSC02872.jpg out of Teguise?");
         assert_eq!(asked.yes, "Take it out");
+    }
+
+    #[test]
+    fn the_window_keeps_its_size_with_many_photos_in_more_than_one_place() {
+        let ctx = egui::Context::default();
+        let thumbnails = Thumbnails::new(ctx.clone());
+        let journal = Journal::default();
+        let mut journey = Journey::new("Gran Canaria");
+        for place in 0..2 {
+            let mut found = Place::new(lon_lat(-15.6, 27.9));
+            found.date = Some(jiff::civil::date(2026, 12, 20));
+            found.photos = (0..30).map(|n| format!("{place}/{n}.jpg")).collect();
+            journey.places.push(found);
+        }
+        let mut postcard = Postcard::of(&journey);
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1400., 1000.));
+
+        let mut heights = Vec::new();
+        for _ in 0..10 {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                show(ui.ctx(), screen, &mut postcard, &journal, &thumbnails);
+            });
+            // Nothing is drawn.
+            output.textures_delta.clear();
+            let window = ctx.memory(|memory| memory.area_rect(Id::unique("journey")));
+            heights.push(window.unwrap().height());
+        }
+
+        assert!(
+            heights.iter().all(|height| *height == heights[0]),
+            "{heights:?}"
+        );
     }
 
     #[test]
