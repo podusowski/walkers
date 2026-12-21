@@ -186,6 +186,13 @@ impl Postcard {
         self.focus = Some(Focus::Place);
     }
 
+    /// Put the place shown at `position`.
+    pub fn move_place(&mut self, position: Position) {
+        if let Some(place) = self.journey.places.get_mut(self.place) {
+            place.position = position;
+        }
+    }
+
     /// The photo after the one shown, or else the first of the next place, as the place's index
     /// and the photo's.
     fn next(&self) -> Option<(usize, usize)> {
@@ -305,6 +312,9 @@ pub enum Outcome {
 
     /// Another place is to be put on the map, for the journey.
     AddPlace,
+
+    /// The place shown is to be put elsewhere on the map.
+    MovePlace,
 }
 
 /// The window with the journey, as a postcard: a photo of the place shown fills it, with the rest
@@ -445,14 +455,21 @@ fn front(
         shadow,
     );
 
-    let closed = round(ui, "close", all.right_top() + vec2(-26., 26.), 16., "✕").clicked();
-    if matches!(postcard.kind, Kind::InJournal)
-        && round(ui, "remove", all.right_top() + vec2(-66., 26.), 16., "🗑")
-            .on_hover_text("Remove the journey")
-            .clicked()
-    {
-        postcard.removing = Some(Removing::Journey);
+    // From the right, each button left of the one before.
+    let mut right = all.right_top() + vec2(-26., 26.);
+    let closed = round(ui, "close", right, 16., "✕").clicked();
+    if matches!(postcard.kind, Kind::InJournal) {
+        right.x -= 40.;
+        let remove = round(ui, "remove", right, 16., "🗑").on_hover_text("Remove the journey");
+        if remove.clicked() {
+            postcard.removing = Some(Removing::Journey);
+        }
     }
+    right.x -= 40.;
+    let moving = round(ui, "move", right, 16., "")
+        .on_hover_text("Move this place on the map")
+        .clicked();
+    map_pin(ui, right);
     let not_a_journey = from_photos(ui, postcard, all.left_top() + vec2(20., 10.));
     arrows(ui, postcard, all);
 
@@ -497,6 +514,8 @@ fn front(
         Outcome::NotAJourney
     } else if done.add_place {
         Outcome::AddPlace
+    } else if moving {
+        Outcome::MovePlace
     } else if closed {
         Outcome::Close
     } else {
@@ -626,6 +645,20 @@ fn round(
     response
 }
 
+/// A small map pin with its head a little over `center`, like those on the map.
+fn map_pin(ui: &Ui, center: Pos2) {
+    let head = center - vec2(0., 3.);
+    let painter = ui.painter();
+    let point = vec![
+        head + vec2(-4.4, 2.4),
+        head + vec2(4.4, 2.4),
+        head + vec2(0., 10.),
+    ];
+    painter.add(Shape::convex_polygon(point, Color32::WHITE, Stroke::NONE));
+    painter.circle_filled(head, 5., Color32::WHITE);
+    painter.circle_filled(head, 2., Color32::from_black_alpha(170));
+}
+
 /// Buttons over the sides of `rect` to show the photo before or after, while it is pointed at.
 fn arrows(ui: &mut Ui, postcard: &mut Postcard, rect: Rect) {
     if !ui.rect_contains_pointer(rect) {
@@ -671,55 +704,100 @@ fn about(ui: &mut Ui, journey: &mut Journey, rect: Rect, focus: bool) -> bool {
 }
 
 /// The journey's days, written out, which open calendars. A journey of one day has a button to
-/// make it longer.
+/// make it longer. While pointed at, a button after the days takes the last day away.
 fn days(ui: &mut Ui, journey: &mut Journey) -> Response {
-    ui.scope(|ui| {
-        ui.visuals_mut().button_frame = false;
-        ui.visuals_mut().override_text_color = Some(Color32::from_white_alpha(210));
-        ui.horizontal(|ui| {
-            let Some(first) = &mut journey.first else {
-                if ui.button("Add the days of the journey").clicked() {
-                    journey.first = Some(today());
-                    journey.last = journey.first;
-                }
-                return;
-            };
-            ui.add(
-                DatePickerButton::new(first)
-                    .id_salt("first day")
-                    .format(DAY)
-                    .show_icon(false),
-            );
-            let first = *first;
-
-            match &mut journey.last {
-                Some(last) if *last != first => {
-                    ui.label("–");
-                    ui.add(
-                        DatePickerButton::new(last)
-                            .id_salt("last day")
-                            .format(DAY)
-                            .show_icon(false),
-                    );
-                }
-                _ => {
-                    let longer = ui
-                        .small_button("＋ days")
-                        .on_hover_text("It took more days");
-                    if longer.clicked() {
-                        journey.last = Some(first.tomorrow().unwrap_or(first));
+    let id = ui.scope_id().with("days");
+    let pointed_at = pointed_at(ui, id);
+    let response = ui
+        .scope(|ui| {
+            ui.visuals_mut().button_frame = false;
+            ui.visuals_mut().override_text_color = Some(Color32::from_white_alpha(210));
+            ui.horizontal(|ui| {
+                let Some(first) = &mut journey.first else {
+                    if ui.button("Add the days of the journey").clicked() {
+                        journey.first = Some(today());
+                        journey.last = journey.first;
                     }
-                }
-            }
+                    return;
+                };
+                ui.add(
+                    DatePickerButton::new(first)
+                        .id_salt("first day")
+                        .format(DAY)
+                        .show_icon(false),
+                );
+                let first = *first;
 
-            // A journey ends no sooner than it starts.
-            if journey.last.is_some_and(|last| last < first) {
-                journey.last = Some(first);
-            }
+                let one_day = match &mut journey.last {
+                    Some(last) if *last != first => {
+                        ui.label("–");
+                        ui.add(
+                            DatePickerButton::new(last)
+                                .id_salt("last day")
+                                .format(DAY)
+                                .show_icon(false),
+                        );
+                        false
+                    }
+                    _ => {
+                        let longer = ui
+                            .small_button("＋ days")
+                            .on_hover_text("It took more days");
+                        if longer.clicked() {
+                            journey.last = Some(first.tomorrow().unwrap_or(first));
+                        }
+                        true
+                    }
+                };
+
+                // A journey ends no sooner than it starts.
+                if journey.last.is_some_and(|last| last < first) {
+                    journey.last = Some(first);
+                }
+
+                let tip = if one_day {
+                    "Remove the day"
+                } else {
+                    "Make it one day"
+                };
+                if pointed_at && remove(ui).on_hover_text(tip).clicked() {
+                    take_last_day(journey);
+                }
+            })
+            .response
         })
-        .response
-    })
-    .inner
+        .inner;
+    ui.data_mut(|data| data.insert_temp(id, response.rect));
+    response
+}
+
+/// A journey of more days becomes one of its first day, and one of a day has no days.
+fn take_last_day(journey: &mut Journey) {
+    if journey.last.is_some_and(|last| Some(last) != journey.first) {
+        journey.last = journey.first;
+    } else {
+        journey.first = None;
+        journey.last = None;
+    }
+}
+
+/// The pointer is over what was laid out with `id` in the frame before, as remembered in it.
+fn pointed_at(ui: &Ui, id: Id) -> bool {
+    ui.data(|data| data.get_temp::<Rect>(id))
+        .is_some_and(|rect| ui.rect_contains_pointer(rect))
+}
+
+/// A small button which takes something away.
+fn remove(ui: &mut Ui) -> Response {
+    ui.add(
+        Button::new(
+            RichText::new("✕")
+                .small()
+                .color(Color32::from_white_alpha(170)),
+        )
+        .frame(false),
+    )
+    .on_hover_cursor(CursorIcon::PointingHand)
 }
 
 /// What was done in the strip of photos, to be done to the journey once it is drawn.
@@ -943,22 +1021,33 @@ fn header(
         ui.visuals_mut().button_frame = false;
         ui.visuals_mut().override_text_color = Some(Color32::from_white_alpha(alpha / 3 * 2));
         ui.spacing_mut().button_padding = Vec2::ZERO;
-        let day = match &mut place.date {
-            Some(date) => ui.add(
-                DatePickerButton::new(date)
-                    .id_salt("place day")
-                    .format(PLACE_DAY)
-                    .show_icon(false),
-            ),
-            None => {
-                let add = ui.button("Add the day");
-                if add.clicked() {
-                    place.date = Some(today());
+        let id = ui.scope_id().with("day");
+        let pointed_at = pointed_at(ui, id);
+        let row = ui.horizontal(|ui| {
+            let day = match &mut place.date {
+                Some(date) => ui.add(
+                    DatePickerButton::new(date)
+                        .id_salt("place day")
+                        .format(PLACE_DAY)
+                        .show_icon(false),
+                ),
+                None => {
+                    let add = ui.button("Add the day");
+                    if add.clicked() {
+                        place.date = Some(today());
+                    }
+                    add
                 }
-                add
+            };
+            outline(ui, &day);
+            if place.date.is_some()
+                && pointed_at
+                && remove(ui).on_hover_text("Remove the day").clicked()
+            {
+                place.date = None;
             }
-        };
-        outline(ui, &day);
+        });
+        ui.data_mut(|data| data.insert_temp(id, row.response.rect));
     });
     name
 }
@@ -1216,6 +1305,23 @@ mod tests {
             heights.iter().all(|height| *height == heights[0]),
             "{heights:?}"
         );
+    }
+
+    #[test]
+    fn taking_the_last_day_makes_a_journey_one_day_and_then_one_without_days() {
+        let mut journey = Journey::new("Lanzarote");
+        let (first, last) = (
+            jiff::civil::date(2026, 11, 4),
+            jiff::civil::date(2026, 11, 11),
+        );
+        journey.first = Some(first);
+        journey.last = Some(last);
+
+        take_last_day(&mut journey);
+        assert_eq!((journey.first, journey.last), (Some(first), Some(first)));
+
+        take_last_day(&mut journey);
+        assert_eq!((journey.first, journey.last), (None, None));
     }
 
     #[test]
