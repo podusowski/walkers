@@ -85,6 +85,13 @@ impl Basemaps {
         self.selected
     }
 
+    /// Of the selected one.
+    pub fn tone(&self) -> Tone {
+        self.available
+            .get(self.selected)
+            .map_or(Tone::Dark, |basemap| basemap.tone)
+    }
+
     pub fn select(&mut self, index: usize) {
         if index < self.available.len() {
             self.selected = index;

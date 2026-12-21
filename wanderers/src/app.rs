@@ -1,15 +1,16 @@
 use std::path::PathBuf;
 
 use egui::{
-    Align2, Button, Color32, DragPanButtons, Image, Key, Order, Painter, Panel, PointerButton,
-    Pos2, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, Window, vec2,
+    Align, Align2, Area, Color32, CursorIcon, DragPanButtons, FontId, Frame, Id, Image, Key,
+    Layout, Margin, Order, Painter, Panel, PointerButton, Pos2, Rect, Response, RichText,
+    ScrollArea, Sense, Stroke, StrokeKind, Theme, Ui, Vec2, Window, pos2, vec2,
 };
 use jiff::civil::DateTime;
 use uuid::Uuid;
 use walkers::{Map, MapMemory, Position, lon_lat, sources};
 
 use crate::{
-    basemaps::{Basemaps, basemaps},
+    basemaps::{Basemaps, Tone, basemaps},
     guesses::{self, Guess},
     journal::{self, Journal, Journey},
     overlay::{self, Marker, Overlay},
@@ -638,13 +639,16 @@ impl eframe::App for Wanderers {
             self.choosing_basemap =
                 choose_basemap(ui, map_rect, &mut self.basemaps, &self.map_memory, home);
         }
+        let tone = self.basemaps.tone();
+        let credits = acknowledge(ui, map_rect, tone, self.basemaps.attributions());
         controls(
             ui,
             map_rect,
+            tone,
+            credits - 8.,
             &mut self.map_memory,
             &mut self.choosing_basemap,
         );
-        acknowledge(ui, map_rect, self.basemaps.attributions());
 
         match (&self.journal, &self.problem) {
             (Err(error), _) => complain(ui, map_rect, &error.to_string()),
@@ -678,7 +682,7 @@ fn put_pin(ui: &Ui, map: Rect, pin: Pin) -> Option<bool> {
         .resizable(false)
         .title_bar(false)
         .pivot(Align2::CENTER_BOTTOM)
-        // Above the buttons in the corner, which a narrow map would put under it.
+        // Clear of the credits in the corner, which a narrow map would put under it.
         .fixed_pos(map.center_bottom() - vec2(0., 64.))
         .show(ui.ctx(), |ui| {
             ui.label(text);
@@ -800,43 +804,6 @@ fn preview(
     clicked
 }
 
-/// Buttons to choose the basemap, to zoom in and out, and to go back home.
-fn controls(ui: &Ui, map: Rect, map_memory: &mut MapMemory, choosing_basemap: &mut bool) {
-    Window::new("Map controls")
-        .collapsible(false)
-        .resizable(false)
-        .title_bar(false)
-        .pivot(Align2::LEFT_BOTTOM)
-        .fixed_pos(map.left_bottom() + vec2(10., -10.))
-        .show(ui.ctx(), |ui| {
-            ui.horizontal(|ui| {
-                let basemaps =
-                    Button::new(RichText::new("🗺").heading()).selected(*choosing_basemap);
-                if ui.add(basemaps).clicked() {
-                    *choosing_basemap = !*choosing_basemap;
-                }
-
-                if ui.button(RichText::new("➕").heading()).clicked() {
-                    let _ = map_memory.zoom_in();
-                }
-
-                if ui.button(RichText::new("➖").heading()).clicked() {
-                    let _ = map_memory.zoom_out();
-                }
-
-                // Only once the map is dragged away.
-                if map_memory.detached().is_some() {
-                    let home = ui
-                        .button(RichText::new("⌂").heading())
-                        .on_hover_text("Go back home");
-                    if home.clicked() {
-                        map_memory.follow_my_position();
-                    }
-                }
-            });
-        });
-}
-
 /// A journal we failed to read is complained about, and not quietly treated as an empty one,
 /// which would risk overwriting it with nothing.
 fn complain(ui: &Ui, map: Rect, problem: &str) {
@@ -850,24 +817,183 @@ fn complain(ui: &Ui, map: Rect, problem: &str) {
         });
 }
 
-/// OpenStreetMap requires the map to be credited, wherever it is shown.
-fn acknowledge(ui: &Ui, map: Rect, attributions: Vec<sources::Attribution>) {
-    Window::new("Acknowledge")
-        .collapsible(false)
-        .resizable(false)
-        .title_bar(false)
-        .pivot(Align2::LEFT_TOP)
-        .fixed_pos(map.left_top() + vec2(10., 10.))
+/// Side of a button on the map, in points.
+const BUTTON: f32 = 36.;
+
+/// Room left between what is on the map and its edges, in points.
+const EDGE: f32 = 10.;
+
+/// The buttons on the map, in a column over its bottom right corner, ending at `bottom`, light or
+/// dark as the map's `tone`. From the top: one to go back home, once the map is dragged away, a
+/// pair to zoom in and out, and one to choose the map's style.
+fn controls(
+    ui: &Ui,
+    map: Rect,
+    tone: Tone,
+    bottom: f32,
+    map_memory: &mut MapMemory,
+    choosing_basemap: &mut bool,
+) {
+    Area::new(Id::unique("map controls"))
+        .pivot(Align2::RIGHT_BOTTOM)
+        .fixed_pos(pos2(map.right() - EDGE, bottom))
         .show(ui.ctx(), |ui| {
-            for attribution in attributions {
-                ui.horizontal(|ui| {
-                    if let Some(logo) = attribution.logo_light {
-                        ui.add(Image::new(logo).max_height(30.).max_width(80.));
+            in_tone(ui, tone);
+            ui.spacing_mut().item_spacing.y = 8.;
+            ui.with_layout(Layout::top_down(Align::Max), |ui| {
+                // It shows over the others, so they stay where they are.
+                if map_memory.detached().is_some()
+                    && floating(ui, |ui| map_button(ui, "⌂", false, true))
+                        .on_hover_text("Go back home")
+                        .clicked()
+                {
+                    map_memory.follow_my_position();
+                }
+
+                floating(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.;
+                    {
+                        let closer = map_memory.clone().zoom_in().is_ok();
+                        if map_button(ui, "+", false, closer)
+                            .on_hover_text("Zoom in")
+                            .clicked()
+                        {
+                            let _ = map_memory.zoom_in();
+                        }
+                        let (line, _) = ui.allocate_exact_size(vec2(BUTTON, 1.), Sense::hover());
+                        ui.painter().hline(
+                            line.x_range().shrink(8.),
+                            line.center().y,
+                            ui.visuals().widgets.noninteractive.bg_stroke,
+                        );
+                        let farther = map_memory.clone().zoom_out().is_ok();
+                        if map_button(ui, "−", false, farther)
+                            .on_hover_text("Zoom out")
+                            .clicked()
+                        {
+                            let _ = map_memory.zoom_out();
+                        }
                     }
-                    ui.hyperlink_to(attribution.text, attribution.url);
                 });
-            }
+
+                if floating(ui, |ui| map_button(ui, "🗺", *choosing_basemap, true))
+                    .on_hover_text("Map style")
+                    .clicked()
+                {
+                    *choosing_basemap = !*choosing_basemap;
+                }
+            });
         });
+}
+
+/// What `add` puts in `ui`, on a rounded card which floats over the map. Returns what `add` does.
+fn floating<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let visuals = ui.visuals();
+    Frame::new()
+        .fill(visuals.window_fill.gamma_multiply(0.94))
+        .stroke(visuals.window_stroke)
+        .corner_radius(BUTTON / 2.)
+        .shadow(visuals.popup_shadow)
+        .show(ui, add)
+        .inner
+}
+
+/// A round button on the map, with `glyph` on it. It stands out while `selected`, and does
+/// nothing unless `enabled`.
+fn map_button(ui: &mut Ui, glyph: &str, selected: bool, enabled: bool) -> Response {
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(BUTTON), sense);
+    let visuals = ui.visuals();
+    let inner = rect.shrink(3.);
+    if selected {
+        ui.painter().circle_filled(
+            inner.center(),
+            inner.width() / 2.,
+            visuals.selection.bg_fill,
+        );
+    } else if enabled && response.hovered() {
+        ui.painter().circle_filled(
+            inner.center(),
+            inner.width() / 2.,
+            visuals.widgets.hovered.weak_bg_fill,
+        );
+    }
+
+    let color = if !enabled {
+        visuals.weak_text_color().gamma_multiply(0.5)
+    } else if selected || response.hovered() {
+        visuals.strong_text_color()
+    } else {
+        visuals.text_color()
+    };
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        glyph,
+        FontId::proportional(19.),
+        color,
+    );
+    if enabled {
+        response.on_hover_cursor(CursorIcon::PointingHand)
+    } else {
+        response
+    }
+}
+
+/// What is over the map looks light on a light map, and dark on a dark one.
+fn in_tone(ui: &mut Ui, tone: Tone) {
+    let theme = match tone {
+        Tone::Light => Theme::Light,
+        Tone::Dark => Theme::Dark,
+    };
+    ui.set_visuals(ui.ctx().style_of(theme).visuals.clone());
+}
+
+/// OpenStreetMap requires the map to be credited, wherever it is shown. In one line of small print
+/// over the map's bottom right corner, light or dark as the map's `tone`. Returns where that line
+/// starts.
+fn acknowledge(ui: &Ui, map: Rect, tone: Tone, attributions: Vec<sources::Attribution>) -> f32 {
+    Area::new(Id::unique("acknowledge"))
+        .pivot(Align2::RIGHT_BOTTOM)
+        .fixed_pos(map.right_bottom() - vec2(EDGE, 6.))
+        .show(ui.ctx(), |ui| {
+            in_tone(ui, tone);
+            let visuals = ui.visuals();
+            Frame::new()
+                .fill(visuals.window_fill.gamma_multiply(0.8))
+                .corner_radius(6.)
+                .inner_margin(Margin::symmetric(8, 2))
+                .show(ui, |ui| {
+                    let quiet = ui.visuals().weak_text_color();
+                    ui.visuals_mut().hyperlink_color = quiet;
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 5.;
+                        for (index, attribution) in attributions.into_iter().enumerate() {
+                            if index > 0 {
+                                ui.label(RichText::new("·").small().color(quiet));
+                            }
+                            let logo = match tone {
+                                Tone::Light => attribution.logo_dark,
+                                Tone::Dark => attribution.logo_light,
+                            };
+                            if let Some(logo) = logo {
+                                ui.add(Image::new(logo).max_height(14.).max_width(60.));
+                            }
+                            ui.hyperlink_to(
+                                RichText::new(attribution.text).small(),
+                                attribution.url,
+                            );
+                        }
+                    });
+                });
+        })
+        .response
+        .rect
+        .top()
 }
 
 #[cfg(test)]
