@@ -42,11 +42,7 @@ pub struct Editing {
     /// A copy, which replaces the journal's once saved.
     pub place: Place,
 
-    /// Not in the journal yet.
-    pub new: bool,
-
-    /// The trip the place was suggested from, until it is added.
-    pub suggested: Option<Suggested>,
+    pub kind: Kind,
 
     /// Index of the photo shown big.
     shown: usize,
@@ -70,7 +66,7 @@ impl Editing {
         let mut place = Place::new(position, "");
         place.date = Some(today());
         Self {
-            new: true,
+            kind: Kind::New,
             wants_focus: true,
             ..Self::of(&place)
         }
@@ -80,8 +76,7 @@ impl Editing {
     pub fn suggested(trip: &Trip) -> Self {
         let place = trip.place();
         Self {
-            new: true,
-            suggested: Some(Suggested {
+            kind: Kind::Suggested(Suggested {
                 place: place.clone(),
                 span: trip.span(),
             }),
@@ -92,8 +87,7 @@ impl Editing {
     pub fn of(place: &Place) -> Self {
         Self {
             place: place.clone(),
-            new: false,
-            suggested: None,
+            kind: Kind::Saved,
             shown: 0,
             browser: None,
             wants_focus: false,
@@ -113,14 +107,35 @@ impl Editing {
         self.typing
     }
 
-    /// Enough is known of a new place for it to go in the journal. A suggested one is worth it
-    /// once it is changed.
+    /// Enough is known of a place not in the journal yet for it to go in. A suggested one is worth
+    /// it once it is changed.
     pub fn worth_adding(&self) -> bool {
-        match &self.suggested {
-            Some(suggested) => self.place != suggested.place,
-            None => !self.place.name.trim().is_empty() || !self.place.photos.is_empty(),
+        match &self.kind {
+            Kind::Saved => false,
+            Kind::New => !self.place.name.trim().is_empty() || !self.place.photos.is_empty(),
+            Kind::Suggested(suggested) => self.place != suggested.place,
         }
     }
+
+    /// When the trip it was suggested from was, if it is still a suggestion.
+    pub fn suggested_span(&self) -> Option<[DateTime; 2]> {
+        match &self.kind {
+            Kind::Suggested(suggested) => Some(suggested.span),
+            _ => None,
+        }
+    }
+}
+
+/// Where the place being edited stands with the journal.
+pub enum Kind {
+    /// In the journal.
+    Saved,
+
+    /// Not in the journal yet.
+    New,
+
+    /// Not in the journal yet, as it is suggested from a trip the photos tell of.
+    Suggested(Suggested),
 }
 
 /// A trip the photos tell of, as it was suggested.
@@ -128,7 +143,7 @@ pub struct Suggested {
     place: Place,
 
     /// When its first and its last photo were taken.
-    pub span: [DateTime; 2],
+    span: [DateTime; 2],
 }
 
 pub enum Outcome {
@@ -241,7 +256,7 @@ fn postcard(
 /// For a suggested place: where it comes from, and buttons to add it as it is or to say it was no
 /// trip, starting at `left_top`. Returns whether it was no trip.
 fn suggestion(ui: &mut Ui, editing: &mut Editing, left_top: Pos2) -> bool {
-    if editing.suggested.is_none() {
+    if !matches!(editing.kind, Kind::Suggested(_)) {
         return false;
     }
 
@@ -253,8 +268,8 @@ fn suggestion(ui: &mut Ui, editing: &mut Editing, left_top: Pos2) -> bool {
         ui.label(RichText::new("From your photos").color(Color32::from_white_alpha(210)));
         ui.add_space(4.);
         if ui.button("Add to journal").clicked() {
-            // It is no longer a suggestion, so it is worth adding as it is.
-            editing.suggested = None;
+            // As a new place with photos, it is worth adding as it is.
+            editing.kind = Kind::New;
         }
         not_a_trip = ui.button("Not a trip").clicked();
     });
@@ -368,7 +383,7 @@ fn more(ui: &mut Ui, editing: &mut Editing, journal: &Journal, center: Pos2) {
             {
                 editing.place.photos.remove(editing.shown);
             }
-            if !editing.new {
+            if matches!(editing.kind, Kind::Saved) {
                 ui.separator();
                 if ui.button("Remove the place…").clicked() {
                     editing.removing = true;

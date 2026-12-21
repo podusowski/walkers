@@ -10,7 +10,7 @@ use walkers::{Map, MapMemory, Position, lon_lat, sources};
 
 use crate::{
     basemaps::{Basemaps, basemaps},
-    editor::{self, Editing, Outcome},
+    editor::{self, Editing, Kind, Outcome},
     journal::{self, Journal, Place},
     panel::{self, Picked},
     places::{self, Marker, Places},
@@ -157,7 +157,7 @@ impl Wanderers {
         let pending = self
             .editing
             .as_ref()
-            .filter(|editing| editing.new && editing.suggested.is_none())
+            .filter(|editing| matches!(editing.kind, Kind::New))
             .map(|editing| editing.place.position);
         let highlighted: Vec<Uuid> = [self.selected_place(), self.hovered]
             .into_iter()
@@ -257,12 +257,11 @@ impl Wanderers {
             return false;
         };
 
-        if editing.new {
+        if !matches!(editing.kind, Kind::Saved) {
             if !editing.worth_adding() {
                 return false;
             }
-            editing.new = false;
-            editing.suggested = None;
+            editing.kind = Kind::Saved;
             self.selected = Some(Selected::Place(editing.place.id));
             self.scroll_to_selected = true;
             journal.places.push(editing.place.clone());
@@ -398,7 +397,7 @@ impl Wanderers {
 
     /// When the trip open as a suggested place was, if one is.
     fn open_suggestion(&self) -> Option<[DateTime; 2]> {
-        Some(self.editing.as_ref()?.suggested.as_ref()?.span)
+        self.editing.as_ref()?.suggested_span()
     }
 
     /// Guess the trips again if more photos were read or the journal changed. While photos are
@@ -434,7 +433,7 @@ impl Wanderers {
                     return;
                 };
                 self.selected = None;
-                if !editing.new
+                if matches!(editing.kind, Kind::Saved)
                     && let Ok(journal) = &mut self.journal
                 {
                     journal.places.retain(|place| place.id != editing.place.id);
@@ -904,7 +903,7 @@ mod tests {
 
         assert_eq!(fixture.saved(), ["Somewhere"]);
         let editing = fixture.wanderers.editing.as_ref().unwrap();
-        assert!(!editing.new);
+        assert!(matches!(editing.kind, Kind::Saved));
         assert_eq!(
             fixture.wanderers.selected,
             Some(Selected::Place(editing.place.id))
@@ -962,7 +961,7 @@ mod tests {
 
         assert_eq!(fixture.wanderers.pin, None);
         let editing = fixture.wanderers.editing.as_ref().unwrap();
-        assert!(editing.new);
+        assert!(matches!(editing.kind, Kind::New));
         assert_eq!(editing.place.position, position);
         assert!(!fixture.path.exists());
     }
