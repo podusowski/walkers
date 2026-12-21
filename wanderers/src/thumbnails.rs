@@ -16,6 +16,9 @@ pub const SMALL: u32 = 256;
 /// Longest side of a photo made to be looked at, in pixels.
 pub const LARGE: u32 = 1600;
 
+/// Rounding of a tile's corners, in points.
+pub const ROUNDING: u8 = 6;
+
 /// Smaller copies of photos, made one at a time on a thread of their own, and kept for as long as
 /// the app runs.
 pub struct Thumbnails {
@@ -76,8 +79,9 @@ impl Thumbnails {
     }
 }
 
-/// The photo at `path` fit in a square `side` points wide, or a sign that it is still being made
-/// or cannot be.
+/// The photo at `path` cut to a square `side` points wide, with rounded corners, or a sign that it
+/// is still being made or cannot be. Pointing at it tells the photo's file name, and why it cannot
+/// be shown, if it cannot.
 pub fn tile(ui: &mut Ui, thumbnails: &Thumbnails, path: &Path, side: f32) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), Sense::click());
     let response = response.on_hover_cursor(CursorIcon::PointingHand);
@@ -87,14 +91,19 @@ pub fn tile(ui: &mut Ui, thumbnails: &Thumbnails, path: &Path, side: f32) -> Res
         return response;
     }
 
+    let error = cover(
+        ui,
+        thumbnails,
+        path,
+        SMALL,
+        rect,
+        CornerRadius::same(ROUNDING),
+    );
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let mut hover = name.into_owned();
-
-    if let Some(error) = paint(ui, thumbnails.get(path, SMALL), rect) {
-        hover = format!("{hover}\n{error}");
-    }
-
-    response.on_hover_text(hover)
+    response.on_hover_text(match error {
+        Some(error) => format!("{name}\n{error}"),
+        None => name.into_owned(),
+    })
 }
 
 /// The photo at `path`, made no bigger than `longest` pixels, filling all of `rect` with what sticks
@@ -107,6 +116,8 @@ pub fn cover(
     rect: Rect,
     corner_radius: CornerRadius,
 ) -> Option<String> {
+    let background = ui.visuals().extreme_bg_color;
+    let side = rect.width().min(rect.height());
     match thumbnails.get(path, longest) {
         Thumbnail::Made(texture) => {
             let size = texture.resolution_vec2();
@@ -120,31 +131,14 @@ pub fn cover(
                 .paint_at(ui, rect);
             None
         }
-        thumbnail => {
-            ui.painter()
-                .rect_filled(rect, corner_radius, ui.visuals().extreme_bg_color);
-            paint(ui, thumbnail, rect)
-        }
-    }
-}
-
-/// `thumbnail` fit in `rect`, or a sign that it is still being made or cannot be. Returns why it
-/// cannot be, if it cannot.
-fn paint(ui: &Ui, thumbnail: Thumbnail, rect: Rect) -> Option<String> {
-    let side = rect.width().min(rect.height());
-    match thumbnail {
-        Thumbnail::Made(texture) => {
-            let size = texture.resolution_vec2();
-            let scale = (rect.width() / size.x).min(rect.height() / size.y);
-            Image::new(&texture).paint_at(ui, Rect::from_center_size(rect.center(), size * scale));
-            None
-        }
         Thumbnail::Making => {
+            ui.painter().rect_filled(rect, corner_radius, background);
             let spinner = Vec2::splat((side / 3.).min(48.));
             Spinner::new().paint_at(ui, Rect::from_center_size(rect.center(), spinner));
             None
         }
         Thumbnail::Failed(error) => {
+            ui.painter().rect_filled(rect, corner_radius, background);
             ui.painter().text(
                 rect.center(),
                 Align2::CENTER_CENTER,

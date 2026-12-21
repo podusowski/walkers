@@ -2,9 +2,9 @@
 
 use egui::containers::menu::MenuButton;
 use egui::{
-    Align, Align2, Button, Color32, CornerRadius, CursorIcon, FontId, Frame, Id, Key, Layout, Mesh,
-    Modal, Order, Pos2, Rect, Response, RichText, Sense, Shape, Stroke, StrokeKind, TextEdit,
-    TextStyle, Ui, UiBuilder, Vec2, Window, pos2, vec2,
+    Align, Align2, Button, Color32, CornerRadius, FontId, Frame, Id, Key, Layout, Mesh, Modal,
+    Order, Pos2, Rect, Response, RichText, Sense, Shape, Stroke, StrokeKind, TextEdit, TextStyle,
+    Ui, UiBuilder, Vec2, Window, pos2, vec2,
 };
 use egui_extras::DatePickerButton;
 use jiff::civil::{Date, DateTime};
@@ -12,7 +12,7 @@ use walkers::Position;
 
 use crate::browser::{self, Browser};
 use crate::journal::{Journal, Place};
-use crate::thumbnails::{LARGE, SMALL, Thumbnails, cover};
+use crate::thumbnails::{self, LARGE, ROUNDING, Thumbnails, cover};
 use crate::trips::Trip;
 
 /// Side of a photo in the row over the bottom right, in points.
@@ -522,10 +522,8 @@ fn row(ui: &mut Ui, editing: &mut Editing, journal: &Journal, thumbnails: &Thumb
 
 /// A photo in the row, cut to a square. Dimmed unless it is shown or pointed at.
 fn tile(ui: &mut Ui, thumbnails: &Thumbnails, path: &std::path::Path, shown: bool) -> Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(PHOTO), Sense::click());
-    let response = response.on_hover_cursor(CursorIcon::PointingHand);
-    let corner_radius = CornerRadius::same(6);
-    cover(ui, thumbnails, path, SMALL, rect, corner_radius);
+    let response = thumbnails::tile(ui, thumbnails, path, PHOTO);
+    let rect = response.rect;
 
     if shown {
         ui.painter().rect_stroke(
@@ -535,8 +533,11 @@ fn tile(ui: &mut Ui, thumbnails: &Thumbnails, path: &std::path::Path, shown: boo
             StrokeKind::Inside,
         );
     } else if !response.hovered() {
-        ui.painter()
-            .rect_filled(rect, corner_radius, Color32::from_black_alpha(100));
+        ui.painter().rect_filled(
+            rect,
+            CornerRadius::same(ROUNDING),
+            Color32::from_black_alpha(100),
+        );
     }
     response
 }
