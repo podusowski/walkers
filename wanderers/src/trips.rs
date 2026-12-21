@@ -184,7 +184,6 @@ mod tests {
     use walkers::lon_lat;
 
     use super::*;
-    use crate::journal::Place;
 
     fn wroclaw() -> Position {
         lon_lat(17.0321, 51.1101)

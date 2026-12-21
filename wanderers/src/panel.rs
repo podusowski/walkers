@@ -84,14 +84,15 @@ pub struct FromPhotos<'a> {
 }
 
 /// The journal's places, by month, a button to add one unless `pinning` already, and what reading
-/// the photos found. The `selected` place stands out, and is scrolled to if `scroll_to_selected`.
+/// the photos found, `from_photos`. The `selected` place stands out, and is scrolled to if
+/// `scroll_to_selected`.
 pub fn show(
     ui: &mut Ui,
     journal: &Journal,
     selected: Option<Uuid>,
     scroll_to_selected: bool,
     pinning: bool,
-    photos: Option<FromPhotos>,
+    from_photos: Option<FromPhotos>,
     thumbnails: &Thumbnails,
 ) -> Picked {
     let mut picked = Picked::default();
@@ -131,7 +132,7 @@ pub fn show(
             }
         }
 
-        if let Some(photos) = photos {
+        if let Some(from_photos) = from_photos {
             ui.add_space(10.);
             heading(ui, "From your photos");
             if journal.home.is_none() {
@@ -139,8 +140,8 @@ pub fn show(
                 let set_home = Button::new("Set home…");
                 picked.set_home = ui.add_enabled(!pinning, set_home).clicked();
             } else {
-                for (index, trip) in photos.trips.iter().enumerate() {
-                    let is_selected = photos.selected == Some(index);
+                for (index, trip) in from_photos.trips.iter().enumerate() {
+                    let is_selected = from_photos.selected == Some(index);
                     let scroll = is_selected && scroll_to_selected;
                     match suggestion(ui, trip, journal, thumbnails, is_selected, scroll) {
                         Some(Answer::Click(photo)) => {
@@ -154,7 +155,7 @@ pub fn show(
                 }
                 ui.add_space(6.);
                 ui.horizontal(|ui| {
-                    guessing(ui, photos);
+                    guessing(ui, from_photos);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let change = Button::new("Change home").small().frame(false);
                         picked.set_home = ui.add_enabled(!pinning, change).clicked();
@@ -282,13 +283,17 @@ fn photos(
 }
 
 /// How many photos the trips were guessed from, or are being guessed from.
-fn guessing(ui: &mut Ui, photos: FromPhotos) {
-    let Counts { read, done, .. } = photos.counts;
+fn guessing(ui: &mut Ui, from_photos: FromPhotos) {
+    let Counts { read, done } = from_photos.counts;
     if !done {
         ui.spinner();
-        let more = if photos.trips.is_empty() { "" } else { "more " };
+        let more = if from_photos.trips.is_empty() {
+            ""
+        } else {
+            "more "
+        };
         ui.weak(format!("Guessing {more}trips: {read} photos read"));
-    } else if photos.trips.is_empty() {
+    } else if from_photos.trips.is_empty() {
         ui.weak(format!("No trips in {read} photos"));
     } else {
         ui.weak(format!("Guessed from {read} photos"));

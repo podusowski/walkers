@@ -3,7 +3,7 @@
 use std::fs::{self, File};
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use exif::{Exif, In, Tag, Value};
 use jiff::civil::DateTime;
@@ -60,7 +60,7 @@ impl Scan {
                     true
                 });
 
-                if let Some(progress) = Weak::upgrade(&progress) {
+                if let Some(progress) = progress.upgrade() {
                     lock(&progress).done = true;
                 }
                 egui_ctx.request_repaint();
