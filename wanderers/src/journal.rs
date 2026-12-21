@@ -161,12 +161,11 @@ impl Journal {
             Err(error) => return Err(Error::Io(error)),
         };
 
-        let places = parse(&contents)?;
-        let json = serde_json::from_str(&contents).unwrap_or_default();
+        let (places, members) = parse(&contents)?;
         Ok(Self {
             places,
-            home: home(&json),
-            not_trips: not_trips(&json),
+            home: home(&members),
+            not_trips: not_trips(&members),
             path,
         })
     }
@@ -211,20 +210,27 @@ impl Journal {
     }
 }
 
-fn parse(contents: &str) -> Result<Vec<Place>, Error> {
+/// The places in `contents`, and the members of its collection besides the features.
+fn parse(contents: &str) -> Result<(Vec<Place>, JsonObject), Error> {
     // An empty file is an empty journal, which is friendlier than a parse error for something
     // that a crashed editor or a `touch` can easily leave behind.
     if contents.trim().is_empty() {
-        return Ok(Vec::new());
+        return Ok(Default::default());
     }
 
-    let features = match contents.parse::<GeoJson>()? {
-        GeoJson::FeatureCollection(collection) => collection.features,
-        GeoJson::Feature(feature) => vec![feature],
-        GeoJson::Geometry(geometry) => vec![Feature {
-            geometry: Some(geometry),
-            ..Default::default()
-        }],
+    let (features, members) = match contents.parse::<GeoJson>()? {
+        GeoJson::FeatureCollection(collection) => (
+            collection.features,
+            collection.foreign_members.unwrap_or_default(),
+        ),
+        GeoJson::Feature(feature) => (vec![feature], JsonObject::new()),
+        GeoJson::Geometry(geometry) => (
+            vec![Feature {
+                geometry: Some(geometry),
+                ..Default::default()
+            }],
+            JsonObject::new(),
+        ),
     };
 
     let places: Vec<Place> = features
@@ -237,20 +243,20 @@ fn parse(contents: &str) -> Result<Vec<Place>, Error> {
         return Err(Error::RepeatedId(place.id));
     }
 
-    Ok(places)
+    Ok((places, members))
 }
 
 /// The `home` member of a journal, if it has one which can be read.
-fn home(json: &serde_json::Value) -> Option<Position> {
-    match json.get(HOME)?.as_array()?.as_slice() {
+fn home(members: &JsonObject) -> Option<Position> {
+    match members.get(HOME)?.as_array()?.as_slice() {
         [longitude, latitude] => Some(lon_lat(longitude.as_f64()?, latitude.as_f64()?)),
         _ => None,
     }
 }
 
 /// The `not_trips` member of a journal. Spans which cannot be read are left out.
-fn not_trips(json: &serde_json::Value) -> Vec<[DateTime; 2]> {
-    let Some(spans) = json.get(NOT_TRIPS).and_then(serde_json::Value::as_array) else {
+fn not_trips(members: &JsonObject) -> Vec<[DateTime; 2]> {
+    let Some(spans) = members.get(NOT_TRIPS).and_then(serde_json::Value::as_array) else {
         return Vec::new();
     };
     spans
@@ -337,7 +343,7 @@ mod tests {
 
     #[test]
     fn places_are_read_from_a_feature_collection() {
-        let places = parse(SAMPLE).unwrap();
+        let places = parse(SAMPLE).unwrap().0;
 
         assert_eq!(places.len(), 2);
         assert_eq!(places[0].name, "Rynek");
@@ -353,14 +359,14 @@ mod tests {
 
     #[test]
     fn an_empty_file_is_an_empty_journal() {
-        assert!(parse("").unwrap().is_empty());
-        assert!(parse("   \n ").unwrap().is_empty());
+        assert!(parse("").unwrap().0.is_empty());
+        assert!(parse("   \n ").unwrap().0.is_empty());
     }
 
     #[test]
     fn places_survive_a_round_trip() {
-        let places = parse(SAMPLE).unwrap();
-        assert_eq!(parse(&serialize(&places, None, &[])).unwrap(), places);
+        let places = parse(SAMPLE).unwrap().0;
+        assert_eq!(parse(&serialize(&places, None, &[])).unwrap().0, places);
     }
 
     #[test]
@@ -410,7 +416,7 @@ mod tests {
             }]
         }"#;
 
-        let saved = serialize(&parse(from_the_future).unwrap(), None, &[]);
+        let saved = serialize(&parse(from_the_future).unwrap().0, None, &[]);
         let json: serde_json::Value = serde_json::from_str(&saved).unwrap();
         let properties = &json["features"][0]["properties"];
 
@@ -432,7 +438,8 @@ mod tests {
                 }]
             }"#,
         )
-        .unwrap();
+        .unwrap()
+        .0;
 
         assert_eq!(places.len(), 1);
         assert_eq!(places[0].name, "");
@@ -461,7 +468,8 @@ mod tests {
                 ]
             }"#,
         )
-        .unwrap();
+        .unwrap()
+        .0;
 
         assert_eq!(places.len(), 1);
         assert_eq!(places[0].name, "Rynek");
@@ -495,13 +503,13 @@ mod tests {
 
     #[test]
     fn the_id_of_a_place_is_read_back() {
-        let places = parse(&with_id(&format!(r#""{ID}""#))).unwrap();
+        let places = parse(&with_id(&format!(r#""{ID}""#))).unwrap().0;
         assert_eq!(places[0].id.to_string(), ID);
     }
 
     #[test]
     fn places_without_an_id_get_different_ones() {
-        let places = parse(SAMPLE).unwrap();
+        let places = parse(SAMPLE).unwrap().0;
         assert_ne!(places[0].id, places[1].id);
     }
 
@@ -509,7 +517,7 @@ mod tests {
     #[test]
     fn an_id_which_is_not_a_uuid_is_replaced() {
         for id in [r#""rynek""#, "7"] {
-            let place = &parse(&with_id(id)).unwrap()[0];
+            let place = &parse(&with_id(id)).unwrap().0[0];
             assert_eq!(saved(place)["id"], place.id.to_string());
         }
     }
@@ -533,7 +541,7 @@ mod tests {
                 "properties": {properties}
             }}"#
         );
-        parse(&journal).unwrap().remove(0)
+        parse(&journal).unwrap().0.remove(0)
     }
 
     #[test]
@@ -620,10 +628,13 @@ mod tests {
 
     #[test]
     fn home_is_read_from_the_collection() {
-        let journal = serde_json::json!({ "type": "FeatureCollection", "home": [17.03, 51.11] });
+        let journal = r#"{ "type": "FeatureCollection", "features": [], "home": [17.03, 51.11] }"#;
 
-        assert_eq!(home(&journal), Some(lon_lat(17.03, 51.11)));
-        assert_eq!(home(&serde_json::from_str(SAMPLE).unwrap()), None);
+        assert_eq!(
+            home(&parse(journal).unwrap().1),
+            Some(lon_lat(17.03, 51.11))
+        );
+        assert_eq!(home(&parse(SAMPLE).unwrap().1), None);
     }
 
     #[test]
@@ -645,7 +656,7 @@ mod tests {
             ]
         });
 
-        assert_eq!(not_trips(&journal).len(), 1);
+        assert_eq!(not_trips(journal.as_object().unwrap()).len(), 1);
     }
 
     #[test]
