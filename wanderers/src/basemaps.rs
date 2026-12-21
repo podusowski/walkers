@@ -121,23 +121,23 @@ fn cache_dir() -> Option<PathBuf> {
 }
 
 /// Maps the places can be drawn on top of, Walkers' own styles first, and OpenFreeMap in
-/// Waymark's dark colors with relief selected. PMTiles only show up when there is a file for them,
-/// and Mapbox only when an access token was given at compile time.
+/// Waymark's soft dark colors with relief selected. PMTiles only show up when there is a file for
+/// them, and Mapbox only when an access token was given at compile time.
 pub fn basemaps(egui_ctx: egui::Context, places: Places) -> Basemaps {
     let mut basemaps = Basemaps::new(egui_ctx, places);
 
     basemaps.add("OpenFreeMap with relief (dark)", |ctx, places| {
-        relief(Palette::dark(), ctx, places)
+        relief(Palette::soft_dark(), ctx, places)
     });
     basemaps.add("OpenFreeMap with relief (light)", |ctx, places| {
-        relief(Palette::light(), ctx, places)
+        relief(Palette::soft_light(), ctx, places)
     });
     basemaps.add("OpenFreeMap (dark)", |ctx, places| {
-        let style = Waymark::new(Palette::dark()).build();
+        let style = Waymark::new(Palette::soft_dark()).build();
         http(OPENMAPTILES, sources::OpenFreeMap, style, ctx, places)
     });
     basemaps.add("OpenFreeMap (light)", |ctx, places| {
-        let style = Waymark::new(Palette::light()).build();
+        let style = Waymark::new(Palette::soft_light()).build();
         http(OPENMAPTILES, sources::OpenFreeMap, style, ctx, places)
     });
     basemaps.add("OpenFreeMap over Geoportal", openfreemap_over_geoportal);
@@ -152,10 +152,10 @@ pub fn basemaps(egui_ctx: egui::Context, places: Places) -> Basemaps {
         &files,
         &[
             ("dark", OPENMAPTILES, || {
-                Waymark::new(Palette::dark()).build()
+                Waymark::new(Palette::soft_dark()).build()
             }),
             ("light", OPENMAPTILES, || {
-                Waymark::new(Palette::light()).build()
+                Waymark::new(Palette::soft_light()).build()
             }),
         ],
     );
