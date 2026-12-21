@@ -72,10 +72,21 @@ fn main() {
             .and_then(|canvas| canvas.dyn_into::<web_sys::HtmlCanvasElement>().ok())
             .expect("there is no canvas to draw on");
 
+        // WebGL only. Chrome's WebGPU on Linux fails to show the canvas on some GPUs.
+        let mut setup = eframe::egui_wgpu::WgpuSetupCreateNew::without_display_handle();
+        setup.instance_descriptor.backends = eframe::wgpu::Backends::GL;
+        let options = eframe::WebOptions {
+            wgpu_options: eframe::WgpuConfiguration {
+                wgpu_setup: setup.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
         eframe::WebRunner::new()
             .start(
                 canvas,
-                eframe::WebOptions::default(),
+                options,
                 Box::new(|cc| {
                     walkers::install_renderer(cc.wgpu_render_state.as_ref());
                     let hash = &cc.integration_info.web_info.location.hash;
