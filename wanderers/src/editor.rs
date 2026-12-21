@@ -2,9 +2,9 @@
 
 use egui::containers::menu::MenuButton;
 use egui::{
-    Align, Align2, Button, Color32, CornerRadius, FontId, Frame, Id, Key, Layout, Mesh, Modal,
-    Order, Pos2, Rect, Response, RichText, Sense, Shape, Stroke, StrokeKind, TextEdit, TextStyle,
-    Ui, UiBuilder, Vec2, Window, pos2, vec2,
+    Align, Align2, Button, Color32, CornerRadius, CursorIcon, FontId, Frame, Id, Key, Layout, Mesh,
+    Modal, Order, Pos2, Rect, Response, RichText, Sense, Shape, Stroke, StrokeKind, TextEdit,
+    TextStyle, Ui, UiBuilder, Vec2, Window, pos2, vec2,
 };
 use egui_extras::DatePickerButton;
 use jiff::civil::{Date, DateTime};
@@ -100,6 +100,12 @@ impl Editing {
             typing: false,
             removing: false,
         }
+    }
+
+    /// Show the photo at `index` big.
+    pub fn show_photo(&mut self, index: usize) {
+        // Kept within the photos when it is drawn.
+        self.shown = index;
     }
 
     /// The name is being typed, so the place is not worth saving yet.
@@ -500,6 +506,7 @@ fn row(ui: &mut Ui, editing: &mut Editing, journal: &Journal, thumbnails: &Thumb
 /// A photo in the row, cut to a square. Dimmed unless it is shown or pointed at.
 fn tile(ui: &mut Ui, thumbnails: &Thumbnails, path: &std::path::Path, shown: bool) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(PHOTO), Sense::click());
+    let response = response.on_hover_cursor(CursorIcon::PointingHand);
     let corner_radius = CornerRadius::same(6);
     cover(ui, thumbnails, path, SMALL, rect, corner_radius);
 

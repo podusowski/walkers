@@ -16,6 +16,7 @@ const PLACES: &str = "places";
 /// Names of the icons, kept apart from those of the basemaps' styles.
 const PLACE: &str = "journal_place";
 const TRIP: &str = "journal_trip";
+const HIGHLIGHTED_TRIP: &str = "journal_highlighted_trip";
 const PENDING: &str = "journal_pending";
 const HIGHLIGHTED: &str = "journal_highlighted";
 
@@ -36,20 +37,24 @@ impl Default for Places {
 
 impl Places {
     /// Draw `places` and `trips` from now on, and the new place being added at `pending`. The
-    /// `highlighted` places stand out.
+    /// `highlighted` places stand out, and so does the trip at `highlighted_trip` among the trips.
     pub fn show(
         &self,
         places: &[Place],
         trips: &[Trip],
         pending: Option<Position>,
         highlighted: &[Uuid],
+        highlighted_trip: Option<usize>,
     ) {
         let trips = trips.iter().enumerate().map(|(index, trip)| {
-            let feature = Feature::new(trip.position).with_property("trip", index);
-            match &trip.name {
-                Some(name) => feature.with_property("name", name.as_str()),
-                None => feature,
+            let mut feature = Feature::new(trip.position).with_property("trip", index);
+            if let Some(name) = &trip.name {
+                feature = feature.with_property("name", name.as_str());
             }
+            if highlighted_trip == Some(index) {
+                feature = feature.with_property("highlighted", true);
+            }
+            feature
         });
         let features = places
             .iter()
@@ -80,7 +85,7 @@ impl Places {
 }
 
 /// What is drawn on the map, and can be clicked.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Marker {
     /// A place of the journal, by its id.
     Place(Uuid),
@@ -114,7 +119,11 @@ fn layers() -> Vec<StyleLayer> {
             source: Some(PLACES.into()),
             source_layer: PLACES.into(),
             minzoom: None,
-            filter: Some(Filter(json!(["has", "trip"]))),
+            filter: Some(Filter(json!([
+                "all",
+                ["has", "trip"],
+                ["!has", "highlighted"]
+            ]))),
             layout: Layout {
                 icon_image: Some(json!(TRIP)),
                 text_field: Some(json!(["get", "name"])),
@@ -156,12 +165,41 @@ fn layers() -> Vec<StyleLayer> {
                 ..Default::default()
             }),
         },
+        // the highlighted trip, after the places so that it is placed before them
+        StyleLayer::Symbol {
+            source: Some(PLACES.into()),
+            source_layer: PLACES.into(),
+            minzoom: None,
+            filter: Some(Filter(json!([
+                "all",
+                ["has", "trip"],
+                ["has", "highlighted"]
+            ]))),
+            layout: Layout {
+                icon_image: Some(json!(HIGHLIGHTED_TRIP)),
+                text_field: Some(json!(["get", "name"])),
+                text_size: Some(Float(json!(15))),
+                text_anchor: Some(json!("top")),
+                text_offset: Some(json!([0, 0.7])),
+                ..Default::default()
+            },
+            paint: Some(Paint {
+                text_color: Some("#707070".into()),
+                text_halo_color: Some("#ffffff".into()),
+                text_halo_width: Some(Float(json!(1.5))),
+                ..Default::default()
+            }),
+        },
         // the highlighted places, after the others so that their names are placed first
         StyleLayer::Symbol {
             source: Some(PLACES.into()),
             source_layer: PLACES.into(),
             minzoom: None,
-            filter: Some(Filter(json!(["has", "highlighted"]))),
+            filter: Some(Filter(json!([
+                "all",
+                ["!has", "trip"],
+                ["has", "highlighted"]
+            ]))),
             layout: Layout {
                 icon_image: Some(json!(HIGHLIGHTED)),
                 text_field: Some(json!(["get", "name"])),
@@ -192,10 +230,11 @@ fn layers() -> Vec<StyleLayer> {
     ]
 }
 
-fn icons() -> [(String, Vec<IconShape>); 4] {
+fn icons() -> [(String, Vec<IconShape>); 5] {
     [
         (PLACE.to_owned(), dot(5.0, "#d7263d")),
         (TRIP.to_owned(), ring(5.0, "#d7263d")),
+        (HIGHLIGHTED_TRIP.to_owned(), ring(8.0, "#d7263d")),
         (HIGHLIGHTED.to_owned(), dot(8.0, "#d7263d")),
         (PENDING.to_owned(), dot(7.0, "#e06c00")),
     ]
@@ -260,7 +299,7 @@ mod tests {
         let places = Places::default();
         let rynek = Place::new(lon_lat(17.0321, 51.1101), "Rynek");
 
-        places.show(std::slice::from_ref(&rynek), &[], None, &[]);
+        places.show(std::slice::from_ref(&rynek), &[], None, &[], None);
 
         assert_eq!(
             shown(&places),
@@ -276,7 +315,7 @@ mod tests {
         let places = Places::default();
         let rynek = Place::new(lon_lat(17.0321, 51.1101), "Rynek");
 
-        places.show(&[rynek], &[], Some(lon_lat(17.0, 51.0)), &[]);
+        places.show(&[rynek], &[], Some(lon_lat(17.0, 51.0)), &[], None);
 
         let shown = shown(&places);
         assert_eq!(shown.len(), 2);
@@ -289,7 +328,7 @@ mod tests {
         let rynek = Place::new(lon_lat(17.0321, 51.1101), "Rynek");
         let sniezka = Place::new(lon_lat(15.7400, 50.7360), "Śnieżka");
 
-        places.show(&[rynek.clone(), sniezka], &[], None, &[rynek.id]);
+        places.show(&[rynek.clone(), sniezka], &[], None, &[rynek.id], None);
 
         let shown = shown(&places);
         assert!(shown[0].contains(&("highlighted".to_owned(), Value::from(true))));
@@ -300,7 +339,7 @@ mod tests {
     fn a_highlighted_place_is_found_too() {
         let places = Places::default();
         let rynek = Place::new(lon_lat(17.0321, 51.1101), "Rynek");
-        places.show(std::slice::from_ref(&rynek), &[], None, &[rynek.id]);
+        places.show(std::slice::from_ref(&rynek), &[], None, &[rynek.id], None);
 
         assert_eq!(
             at(&mut drawn(&places), rynek.position, 16.0),
@@ -317,7 +356,7 @@ mod tests {
     fn a_place_is_found_where_it_is_drawn() {
         let places = Places::default();
         let rynek = Place::new(lon_lat(17.0321, 51.1101), "Rynek");
-        places.show(std::slice::from_ref(&rynek), &[], None, &[]);
+        places.show(std::slice::from_ref(&rynek), &[], None, &[], None);
 
         assert_eq!(
             at(&mut drawn(&places), rynek.position, 16.0),
@@ -330,7 +369,7 @@ mod tests {
     #[test]
     fn the_place_being_added_is_not_found() {
         let places = Places::default();
-        places.show(&[], &[], Some(lon_lat(17.0321, 51.1101)), &[]);
+        places.show(&[], &[], Some(lon_lat(17.0321, 51.1101)), &[], None);
 
         assert_eq!(
             at(&mut drawn(&places), lon_lat(17.0321, 51.1101), 16.0),
@@ -353,7 +392,7 @@ mod tests {
         let places = Places::default();
         let rynek = Place::new(lon_lat(17.0321, 51.1101), "Rynek");
 
-        places.show(&[rynek], &[tatry()], None, &[]);
+        places.show(&[rynek], &[tatry()], None, &[], None);
 
         let shown = shown(&places);
         assert_eq!(shown.len(), 2);
@@ -370,11 +409,22 @@ mod tests {
     fn a_trip_is_found_by_its_place_among_the_trips() {
         let places = Places::default();
         let rynek = Place::new(lon_lat(17.0321, 51.1101), "Rynek");
-        places.show(&[rynek], &[tatry()], None, &[]);
+        places.show(&[rynek], &[tatry()], None, &[], None);
 
         assert_eq!(
             at(&mut drawn(&places), tatry().position, 16.0),
             Some(Marker::Trip(0))
         );
+    }
+
+    #[test]
+    fn a_highlighted_trip_is_marked_so() {
+        let places = Places::default();
+
+        places.show(&[], &[tatry(), tatry()], None, &[], Some(1));
+
+        let shown = shown(&places);
+        assert!(!shown[0].iter().any(|(key, _)| key == "highlighted"));
+        assert!(shown[1].contains(&("highlighted".to_owned(), Value::from(true))));
     }
 }

@@ -1,13 +1,14 @@
 //! The journal's places, listed by when they were visited.
 
 use egui::{
-    Align, Button, Color32, CornerRadius, Frame, Layout, Margin, RichText, ScrollArea, Sense,
-    Separator, Shape, Ui, UiBuilder, vec2,
+    Align, Button, Color32, CornerRadius, Frame, Layout, Margin, Response, RichText, ScrollArea,
+    Sense, Separator, Shape, Ui, UiBuilder, vec2,
 };
 use jiff::civil::Date;
 use uuid::Uuid;
 
 use crate::journal::{Journal, Place};
+use crate::places::Marker;
 use crate::scan::Counts;
 use crate::thumbnails::{Thumbnails, tile};
 use crate::trips::Trip;
@@ -51,7 +52,11 @@ fn by_month(places: &[Place]) -> Vec<Month<'_>> {
 /// What happened to the list this frame.
 #[derive(Default)]
 pub struct Picked {
-    pub clicked: Option<Uuid>,
+    pub clicked: Option<Marker>,
+
+    /// The photo clicked, by its place among those of what was clicked.
+    pub photo: Option<usize>,
+
     pub hovered: Option<Uuid>,
 
     /// A new place is to be added.
@@ -59,9 +64,6 @@ pub struct Picked {
 
     /// Home is to be set.
     pub set_home: bool,
-
-    /// The trip the photos tell of, by its place among them, is to open.
-    pub open_trip: Option<usize>,
 
     /// The trip the photos tell of, by its place among them, is to go into the journal.
     pub add_trip: Option<usize>,
@@ -77,8 +79,8 @@ pub struct FromPhotos<'a> {
     /// Not in the journal yet.
     pub trips: &'a [Trip],
 
-    /// The trip open, by its place among them.
-    pub open: Option<usize>,
+    /// The trip selected, by its place among them.
+    pub selected: Option<usize>,
 }
 
 /// The journal's places, by month, a button to add one unless `pinning` already, and what reading
@@ -114,12 +116,13 @@ pub fn show(
 
             for place in month.places {
                 let is_selected = selected == Some(place.id);
-                let response = entry(ui, place, journal, thumbnails, is_selected);
+                let (response, photo) = entry(ui, place, journal, thumbnails, is_selected);
 
-                if response.clicked() {
-                    picked.clicked = Some(place.id);
+                if response.clicked() || photo.is_some() {
+                    picked.clicked = Some(Marker::Place(place.id));
+                    picked.photo = photo;
                 }
-                if response.hovered() {
+                if response.contains_pointer() {
                     picked.hovered = Some(place.id);
                 }
                 if is_selected && scroll_to_selected {
@@ -137,10 +140,13 @@ pub fn show(
                 picked.set_home = ui.add_enabled(!pinning, set_home).clicked();
             } else {
                 for (index, trip) in photos.trips.iter().enumerate() {
-                    let open = photos.open == Some(index);
-                    let scroll = open && scroll_to_selected;
-                    match suggestion(ui, trip, journal, thumbnails, open, scroll) {
-                        Some(Answer::Open) => picked.open_trip = Some(index),
+                    let is_selected = photos.selected == Some(index);
+                    let scroll = is_selected && scroll_to_selected;
+                    match suggestion(ui, trip, journal, thumbnails, is_selected, scroll) {
+                        Some(Answer::Click(photo)) => {
+                            picked.clicked = Some(Marker::Trip(index));
+                            picked.photo = photo;
+                        }
                         Some(Answer::Add) => picked.add_trip = Some(index),
                         Some(Answer::NotATrip) => picked.not_a_trip = Some(index),
                         None => {}
@@ -171,87 +177,70 @@ fn heading(ui: &mut Ui, text: &str) {
 
 /// What is to become of a trip the photos tell of.
 enum Answer {
-    Open,
+    /// The trip, or one of its photos, by its place among them.
+    Click(Option<usize>),
     Add,
     NotATrip,
 }
 
 /// A trip the photos tell of: the day it started, its name, its days and some of its photos. It is
-/// dimmed, as it is not in the journal yet. Its buttons are not. It stands out while `open`, and is
-/// scrolled to if `scroll`.
+/// dimmed, as it is not in the journal yet. Its buttons are not. It stands out while `selected`,
+/// and is scrolled to if `scroll`.
 fn suggestion(
     ui: &mut Ui,
     trip: &Trip,
     journal: &Journal,
     thumbnails: &Thumbnails,
-    open: bool,
+    selected: bool,
     scroll: bool,
 ) -> Option<Answer> {
-    // Painted once it is known whether the suggestion is hovered.
-    let background = ui.painter().add(Shape::Noop);
-
     let mut answer = None;
-    // Under the buttons, which take their own clicks.
-    let card = UiBuilder::new().sense(Sense::click());
-    let response = ui
-        .scope_builder(card, |ui| {
-            Frame::new().inner_margin(Margin::same(6)).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal_top(|ui| {
-                    ui.scope(|ui| {
+    let card = card(ui, trip.span(), selected, |ui| {
+        ui.horizontal_top(|ui| {
+            ui.scope(|ui| {
+                ui.multiply_opacity(0.5);
+                day(ui, Some(trip.first.date()));
+            });
+
+            ui.vertical(|ui| {
+                let photo = ui
+                    .scope(|ui| {
                         ui.multiply_opacity(0.5);
-                        day(ui, Some(trip.first.date()));
-                    });
+                        let name = trip.name.as_deref().unwrap_or("Away from home");
+                        ui.label(RichText::new(name).size(15.).strong());
+                        let count = match trip.photos.len() {
+                            1 => "1 photo".to_owned(),
+                            count => format!("{count} photos"),
+                        };
+                        ui.weak(format!(
+                            "{} · {count}",
+                            days(trip.first.date(), trip.last.date())
+                        ));
+                        photos(ui, &trip.photos, journal, thumbnails)
+                    })
+                    .inner;
+                if photo.is_some() {
+                    answer = Some(Answer::Click(photo));
+                }
 
-                    ui.vertical(|ui| {
-                        ui.scope(|ui| {
-                            ui.multiply_opacity(0.5);
-                            let name = trip.name.as_deref().unwrap_or("Away from home");
-                            ui.label(RichText::new(name).size(15.).strong());
-                            let count = match trip.photos.len() {
-                                1 => "1 photo".to_owned(),
-                                count => format!("{count} photos"),
-                            };
-                            ui.weak(format!(
-                                "{} · {count}",
-                                days(trip.first.date(), trip.last.date())
-                            ));
-                            photos(ui, &trip.photos, journal, thumbnails);
-                        });
-
-                        ui.horizontal(|ui| {
-                            if ui.button("Add to journal").clicked() {
-                                answer = Some(Answer::Add);
-                            }
-                            if ui.button("Not a trip").clicked() {
-                                answer = Some(Answer::NotATrip);
-                            }
-                        });
-                    });
+                ui.horizontal(|ui| {
+                    if ui.button("Add to journal").clicked() {
+                        answer = Some(Answer::Add);
+                    }
+                    if ui.button("Not a trip").clicked() {
+                        answer = Some(Answer::NotATrip);
+                    }
                 });
             });
-        })
-        .response;
+        });
+    });
 
-    if response.clicked() {
-        answer = Some(Answer::Open);
+    if card.clicked() {
+        answer = Some(Answer::Click(None));
     }
     if scroll {
-        response.scroll_to_me(Some(Align::Center));
+        card.scroll_to_me(Some(Align::Center));
     }
-
-    let visuals = ui.visuals();
-    let fill = if open {
-        visuals.selection.bg_fill
-    } else if response.hovered() {
-        visuals.widgets.hovered.weak_bg_fill
-    } else {
-        Color32::TRANSPARENT
-    };
-    ui.painter().set(
-        background,
-        Shape::rect_filled(response.rect, CornerRadius::same(4), fill),
-    );
     answer
 }
 
@@ -269,17 +258,27 @@ fn days(first: Date, last: Date) -> String {
     }
 }
 
-/// Some of the `photos` in a row, and how many more there are.
-fn photos(ui: &mut Ui, photos: &[String], journal: &Journal, thumbnails: &Thumbnails) {
+/// Some of the `photos` in a row, and how many more there are. Returns the one clicked, by its
+/// place among them.
+fn photos(
+    ui: &mut Ui,
+    photos: &[String],
+    journal: &Journal,
+    thumbnails: &Thumbnails,
+) -> Option<usize> {
+    let mut clicked = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.;
-        for photo in photos.iter().take(PHOTOS_SHOWN) {
-            tile(ui, thumbnails, &journal.photo(photo), PHOTO);
+        for (index, photo) in photos.iter().take(PHOTOS_SHOWN).enumerate() {
+            if tile(ui, thumbnails, &journal.photo(photo), PHOTO).clicked() {
+                clicked = Some(index);
+            }
         }
         if photos.len() > PHOTOS_SHOWN {
             ui.weak(format!("+{}", photos.len() - PHOTOS_SHOWN));
         }
     });
+    clicked
 }
 
 /// How many photos the trips were guessed from, or are being guessed from.
@@ -296,20 +295,17 @@ fn guessing(ui: &mut Ui, photos: FromPhotos) {
     }
 }
 
-/// One place: the day of the visit, its name and some of its photos. Clicked anywhere, it is
-/// clicked as a whole.
+/// One place: the day of the visit, its name and some of its photos. Returns the photo clicked, by
+/// its place among them, if one was.
 fn entry(
     ui: &mut Ui,
     place: &Place,
     journal: &Journal,
     thumbnails: &Thumbnails,
     selected: bool,
-) -> egui::Response {
-    // Painted once it is known whether the entry is hovered.
-    let background = ui.painter().add(Shape::Noop);
-
-    let inner = Frame::new().inner_margin(Margin::same(6)).show(ui, |ui| {
-        ui.set_width(ui.available_width());
+) -> (Response, Option<usize>) {
+    let mut photo = None;
+    let response = card(ui, place.id, selected, |ui| {
         ui.horizontal_top(|ui| {
             day(ui, place.date);
 
@@ -324,28 +320,47 @@ fn entry(
                 if place.photos.is_empty() {
                     ui.weak("No photos");
                 } else {
-                    photos(ui, &place.photos, journal, thumbnails);
+                    photo = photos(ui, &place.photos, journal, thumbnails);
                 }
             });
         });
     });
+    (response, photo)
+}
 
-    let rect = inner.response.rect;
-    let response = ui.interact(rect, ui.scope_id().with(place.id), Sense::click());
+/// Part of the list, which takes the clicks that what it holds does not take. It stands out while
+/// `selected`, or pointed at.
+fn card(
+    ui: &mut Ui,
+    id_salt: impl egui::AsIdSalt,
+    selected: bool,
+    add_contents: impl FnOnce(&mut Ui),
+) -> Response {
+    // Painted once it is known whether the card is pointed at.
+    let background = ui.painter().add(Shape::Noop);
+
+    let builder = UiBuilder::new().id_salt(id_salt).sense(Sense::click());
+    let response = ui
+        .scope_builder(builder, |ui| {
+            Frame::new().inner_margin(Margin::same(6)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                add_contents(ui);
+            });
+        })
+        .response;
 
     let visuals = ui.visuals();
     let fill = if selected {
         visuals.selection.bg_fill
-    } else if response.hovered() {
+    } else if response.contains_pointer() {
         visuals.widgets.hovered.weak_bg_fill
     } else {
         Color32::TRANSPARENT
     };
     ui.painter().set(
         background,
-        Shape::rect_filled(rect, CornerRadius::same(4), fill),
+        Shape::rect_filled(response.rect, CornerRadius::same(4), fill),
     );
-
     response
 }
 

@@ -4,8 +4,9 @@ use std::io;
 use std::path::Path;
 
 use egui::{
-    Align, Align2, Button, Color32, CornerRadius, FontId, Frame, Key, Layout, Margin, Order, Panel,
-    Pos2, Response, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2, Window, vec2,
+    Align, Align2, Button, Color32, CornerRadius, CursorIcon, FontId, Frame, Key, Layout, Margin,
+    Order, Panel, Pos2, Response, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2,
+    Window, vec2,
 };
 
 use crate::journal::Journal;
@@ -272,6 +273,7 @@ fn chosen(count: usize) -> String {
 /// corner. Pointing at one which is not chosen shows an empty circle there.
 fn tile(ui: &mut Ui, thumbnails: &Thumbnails, path: &Path, number: Option<usize>) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(PHOTO), Sense::click());
+    let response = response.on_hover_cursor(CursorIcon::PointingHand);
 
     // Made only once scrolled into view, so that a big folder does not make all of them at once.
     if !ui.is_rect_visible(rect) {

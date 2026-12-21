@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 
 use egui::{
-    Align2, ColorImage, CornerRadius, FontId, Image, Rect, Response, Sense, Spinner, TextureHandle,
-    TextureOptions, Ui, Vec2, pos2,
+    Align2, ColorImage, CornerRadius, CursorIcon, FontId, Image, Rect, Response, Sense, Spinner,
+    TextureHandle, TextureOptions, Ui, Vec2, pos2,
 };
 use image::{DynamicImage, ImageDecoder as _, ImageReader};
 
@@ -80,6 +80,7 @@ impl Thumbnails {
 /// or cannot be.
 pub fn tile(ui: &mut Ui, thumbnails: &Thumbnails, path: &Path, side: f32) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), Sense::click());
+    let response = response.on_hover_cursor(CursorIcon::PointingHand);
 
     // Made only once scrolled into view, so that a big folder does not make all of them at once.
     if !ui.is_rect_visible(rect) {
