@@ -186,6 +186,13 @@ impl Postcard {
         self.focus = Some(Focus::Place);
     }
 
+    /// Put the place shown at `position`.
+    pub fn move_place(&mut self, position: Position) {
+        if let Some(place) = self.journey.places.get_mut(self.place) {
+            place.position = position;
+        }
+    }
+
     /// The photo after the one shown, or else the first of the next place, as the place's index
     /// and the photo's.
     fn next(&self) -> Option<(usize, usize)> {
@@ -305,6 +312,9 @@ pub enum Outcome {
 
     /// Another place is to be put on the map, for the journey.
     AddPlace,
+
+    /// The place shown is to be put elsewhere on the map.
+    MovePlace,
 }
 
 /// The window with the journey, as a postcard: a photo of the place shown fills it, with the rest
@@ -445,14 +455,21 @@ fn front(
         shadow,
     );
 
-    let closed = round(ui, "close", all.right_top() + vec2(-26., 26.), 16., "✕").clicked();
-    if matches!(postcard.kind, Kind::InJournal)
-        && round(ui, "remove", all.right_top() + vec2(-66., 26.), 16., "🗑")
-            .on_hover_text("Remove the journey")
-            .clicked()
-    {
-        postcard.removing = Some(Removing::Journey);
+    // From the right, each button left of the one before.
+    let mut right = all.right_top() + vec2(-26., 26.);
+    let closed = round(ui, "close", right, 16., "✕").clicked();
+    if matches!(postcard.kind, Kind::InJournal) {
+        right.x -= 40.;
+        let remove = round(ui, "remove", right, 16., "🗑").on_hover_text("Remove the journey");
+        if remove.clicked() {
+            postcard.removing = Some(Removing::Journey);
+        }
     }
+    right.x -= 40.;
+    let moving = round(ui, "move", right, 16., "")
+        .on_hover_text("Move this place on the map")
+        .clicked();
+    map_pin(ui, right);
     let not_a_journey = from_photos(ui, postcard, all.left_top() + vec2(20., 10.));
     arrows(ui, postcard, all);
 
@@ -497,6 +514,8 @@ fn front(
         Outcome::NotAJourney
     } else if done.add_place {
         Outcome::AddPlace
+    } else if moving {
+        Outcome::MovePlace
     } else if closed {
         Outcome::Close
     } else {
@@ -624,6 +643,20 @@ fn round(
         Color32::WHITE,
     );
     response
+}
+
+/// A small map pin with its head a little over `center`, like those on the map.
+fn map_pin(ui: &Ui, center: Pos2) {
+    let head = center - vec2(0., 3.);
+    let painter = ui.painter();
+    let point = vec![
+        head + vec2(-4.4, 2.4),
+        head + vec2(4.4, 2.4),
+        head + vec2(0., 10.),
+    ];
+    painter.add(Shape::convex_polygon(point, Color32::WHITE, Stroke::NONE));
+    painter.circle_filled(head, 5., Color32::WHITE);
+    painter.circle_filled(head, 2., Color32::from_black_alpha(170));
 }
 
 /// Buttons over the sides of `rect` to show the photo before or after, while it is pointed at.

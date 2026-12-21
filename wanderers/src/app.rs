@@ -43,6 +43,9 @@ enum Pin {
     /// Another place of the open journey.
     Place,
 
+    /// The place the open journey shows, put elsewhere.
+    Move,
+
     Home,
 }
 
@@ -363,15 +366,16 @@ impl Wanderers {
     }
 
     /// Show the pin, for the map to be moved under it. For a new journey or home, the open journey
-    /// is closed. For another place of the open journey, it is hidden meanwhile, and the map moves
-    /// to the place it shows. The pin for home starts on the home set before.
+    /// is closed. For another place of the open journey, or to move the place it shows, it is
+    /// hidden meanwhile, and the map moves to that place. The pin for home starts on the home set
+    /// before.
     fn start_pinning(&mut self, pin: Pin) {
         match pin {
             Pin::Journey | Pin::Home => {
                 self.close();
                 self.selected = None;
             }
-            Pin::Place => {
+            Pin::Place | Pin::Move => {
                 let shown = self.postcard.as_ref().and_then(Postcard::place);
                 if let Some(position) = shown.map(|place| place.position) {
                     self.map_memory.center_at(position);
@@ -385,13 +389,18 @@ impl Wanderers {
     }
 
     /// The pin is put down at `position`: a new journey opens with a place there, the open journey
-    /// gets a place there, or home moves there.
+    /// gets a place there, the place it shows moves there, or home moves there.
     fn pinned(&mut self, position: Position) {
         match self.pin.take() {
             Some(Pin::Journey) => self.postcard = Some(Postcard::new(position)),
             Some(Pin::Place) => {
                 if let Some(postcard) = &mut self.postcard {
                     postcard.add_place(position);
+                }
+            }
+            Some(Pin::Move) => {
+                if let Some(postcard) = &mut self.postcard {
+                    postcard.move_place(position);
                 }
             }
             Some(Pin::Home) => {
@@ -529,6 +538,7 @@ impl Wanderers {
                 }
             }
             Outcome::AddPlace => self.start_pinning(Pin::Place),
+            Outcome::MovePlace => self.start_pinning(Pin::Move),
         }
     }
 }
@@ -674,6 +684,10 @@ fn put_pin(ui: &Ui, map: Rect, pin: Pin) -> Option<bool> {
     let (text, put) = match pin {
         Pin::Journey => ("Move the map to put the pin where it started", "Add here"),
         Pin::Place => ("Move the map to put the pin on the next place", "Add here"),
+        Pin::Move => (
+            "Move the map to put the pin where the place is",
+            "Move here",
+        ),
         Pin::Home => ("Move the map to put the pin on your home", "Set home here"),
     };
 
@@ -1471,6 +1485,32 @@ mod tests {
             .map(|place| place.position)
             .collect();
         assert_eq!(positions, [rynek.places[0].position, ostrow]);
+    }
+
+    #[test]
+    fn the_place_shown_moves_where_the_pin_is() {
+        let rynek = rynek();
+        let mut fixture = Fixture::new("move-place", &[&rynek]);
+        let wawel = lon_lat(19.9354, 50.0541);
+
+        fixture.wanderers.open(rynek.id);
+        fixture.wanderers.edited(Outcome::MovePlace);
+        assert_eq!(fixture.wanderers.pin, Some(Pin::Move));
+        assert_eq!(
+            fixture.wanderers.map_memory.detached(),
+            Some(rynek.places[0].position)
+        );
+
+        fixture.wanderers.pinned(wawel);
+        fixture.wanderers.edited(Outcome::StillOpen);
+
+        assert_eq!(fixture.wanderers.pin, None);
+        let saved = Journal::load(&fixture.path).unwrap();
+        let [place] = saved.journeys[0].places.as_slice() else {
+            panic!("one place expected");
+        };
+        assert_eq!(place.position, wawel);
+        assert_eq!(place.id, rynek.places[0].id);
     }
 
     #[test]
