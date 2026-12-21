@@ -4,6 +4,8 @@
 
 use std::collections::HashMap;
 
+use color::{AlphaColor, Srgb};
+
 use super::{
     Color, Dasharray, Filter, Float, IconShape, Layout, Paint, Style, StyleLayer, Value,
     exponential_zoom_interpolation, json, linear_zoom_interpolation,
@@ -29,6 +31,7 @@ const SOURCE: &str = "openmaptiles";
 #[derive(Clone, Debug)]
 pub struct Waymark {
     palette: Palette,
+    detail: Detail,
     hillshade: Option<String>,
     contours: Option<String>,
 }
@@ -38,9 +41,16 @@ impl Waymark {
     pub fn new(palette: Palette) -> Self {
         Self {
             palette,
+            detail: Detail::full(),
             hillshade: None,
             contours: None,
         }
+    }
+
+    /// Drawing what crowds the map from afar only from the zoom levels in `detail`.
+    pub fn detail(mut self, detail: Detail) -> Self {
+        self.detail = detail;
+        self
     }
 
     /// With the elevation of `source` shaded into relief, over land and water.
@@ -57,7 +67,7 @@ impl Waymark {
     }
 
     pub fn build(self) -> Style {
-        build(&self.palette, self.hillshade, self.contours)
+        build(&self.palette, &self.detail, self.hillshade, self.contours)
     }
 }
 
@@ -255,6 +265,156 @@ impl Palette {
             contour_halo: "rgba(255, 255, 255, 0.6)".into(),
         }
     }
+
+    /// [`Palette::light`], faded, so that what is drawn over it stands out.
+    pub fn soft_light() -> Self {
+        Self::light().contrast(0.3, 0.7)
+    }
+
+    /// [`Palette::dark`], faded, so that what is drawn over it stands out.
+    pub fn soft_dark() -> Self {
+        Self::dark().contrast(0.7, 0.7)
+    }
+
+    /// With each color moved toward the background, to `shapes` of its contrast for lines and
+    /// areas, and to `text` of it for labels and landmarks. Halos stay as they are.
+    fn contrast(self, shapes: f32, text: f32) -> Self {
+        let background = &self.background;
+        let shape = |color: Color| toward(background, &color, shapes);
+        let text = |color: Color| toward(background, &color, text);
+        Self {
+            rail: shape(self.rail),
+            rail_tie: shape(self.rail_tie),
+            tram: shape(self.tram),
+            forest: shape(self.forest),
+            urban_green: shape(self.urban_green),
+            pier: shape(self.pier),
+            tunnel_casing: shape(self.tunnel_casing),
+            casing: self.casing,
+            landuse_dark: shape(self.landuse_dark),
+            bridge: shape(self.bridge),
+            structure: shape(self.structure),
+            path: shape(self.path),
+            cycleway: shape(self.cycleway),
+            muted: shape(self.muted),
+            highway: shape(self.highway),
+            road: shape(self.road),
+            label: text(self.label),
+            locality_text: text(self.locality_text),
+            water: shape(self.water),
+            water_label: text(self.water_label),
+            water_label_halo: self.water_label_halo,
+            station: text(self.station),
+            peak: text(self.peak),
+            hillshade_shadow: shape(self.hillshade_shadow),
+            hillshade_highlight: shape(self.hillshade_highlight),
+            hillshade_accent: shape(self.hillshade_accent),
+            contour: shape(self.contour),
+            contour_label: text(self.contour_label),
+            contour_halo: self.contour_halo,
+            background: self.background.clone(),
+        }
+    }
+}
+
+/// `color` mixed with `background`, keeping `contrast` of it: 1 is `color` and 0 is `background`.
+/// Its opacity stays as it is.
+fn toward(background: &Color, color: &Color, contrast: f32) -> Color {
+    let rgba = |color: &Color| {
+        let css = color.0.as_str().expect("palette colors are CSS strings");
+        css.parse::<AlphaColor<Srgb>>()
+            .expect("palette colors are valid CSS")
+            .to_rgba8()
+    };
+    let (background, color) = (rgba(background), rgba(color));
+    let mix = |from: u8, to: u8| (to as f32 + (from as f32 - to as f32) * contrast).round() as u8;
+    let (r, g, b) = (
+        mix(color.r, background.r),
+        mix(color.g, background.g),
+        mix(color.b, background.b),
+    );
+    format!("#{r:02x}{g:02x}{b:02x}{:02x}", color.a)
+        .as_str()
+        .into()
+}
+
+/// From which zoom level a [`Waymark`] draws what crowds the map from afar.
+///
+/// ```
+/// # use walkers::{Detail, Palette, Waymark};
+/// let detail = Detail {
+///     peaks: 8.0,
+///     ..Detail::quiet()
+/// };
+/// let style = Waymark::new(Palette::soft_light()).detail(detail).build();
+/// ```
+#[derive(Clone, Debug)]
+pub struct Detail {
+    /// Names of regions, such as states and provinces.
+    pub regions: f32,
+    /// Places named in their own language. Further out, they are named in English where they
+    /// have an English name.
+    pub local_names: f32,
+    /// Country borders at their full width. Further out, they are thinner.
+    pub borders: f32,
+    /// Neighbourhoods, suburbs and quarters.
+    pub neighbourhoods: f32,
+    /// Peaks, and their names.
+    pub peaks: f32,
+    /// The heights of peaks.
+    pub peak_heights: f32,
+    /// Railway stations.
+    pub stations: f32,
+    /// Motorway exits.
+    pub exits: f32,
+    /// Paths and tracks.
+    pub paths: f32,
+    /// Tram lines.
+    pub tram_lines: f32,
+}
+
+impl Detail {
+    /// Everything, from as far out as there is anything to draw.
+    pub fn full() -> Self {
+        Self {
+            regions: 0.0,
+            local_names: 0.0,
+            borders: 0.0,
+            neighbourhoods: 0.0,
+            peaks: 0.0,
+            peak_heights: 0.0,
+            stations: 0.0,
+            exits: 0.0,
+            paths: 0.0,
+            tram_lines: 0.0,
+        }
+    }
+
+    /// Less from afar, so that what is drawn over the map stands out.
+    pub fn quiet() -> Self {
+        Self {
+            regions: 5.0,
+            local_names: 6.0,
+            borders: 6.0,
+            neighbourhoods: 13.0,
+            peaks: 10.0,
+            peak_heights: 12.0,
+            stations: 12.0,
+            exits: 13.0,
+            paths: 15.0,
+            tram_lines: 15.0,
+        }
+    }
+}
+
+/// The name of a place, in English further out than `local_names`, where it has one.
+fn place_name(local_names: f32) -> Value {
+    json!([
+        "case",
+        ["<", ["zoom"], local_names],
+        ["coalesce", ["get", "name:en"], ["get", "name"]],
+        ["get", "name"]
+    ])
 }
 
 /// OpenMapTiles spreads land use over three layers.
@@ -406,7 +566,12 @@ fn relief(
     hillshade.into_iter().chain(contours).collect()
 }
 
-fn build(palette: &Palette, hillshade: Option<String>, contours: Option<String>) -> Style {
+fn build(
+    palette: &Palette,
+    detail: &Detail,
+    hillshade: Option<String>,
+    contours: Option<String>,
+) -> Style {
     // Parking aisles and driveways only from up close, as they cover car parks and housing
     // estates in a mesh of lines.
     let service_road_shown = json!([
@@ -655,7 +820,8 @@ fn build(palette: &Palette, hillshade: Option<String>, contours: Option<String>)
                 "all",
                 ["==", "$type", "LineString"],
                 ["==", "brunnel", "tunnel"],
-                ["in", "class", "path", "track"]
+                ["in", "class", "path", "track"],
+                [">=", ["zoom"], detail.paths]
             ]))),
             paint: Paint {
                 line_color: Some(palette.tunnel_casing.clone()),
@@ -724,7 +890,8 @@ fn build(palette: &Palette, hillshade: Option<String>, contours: Option<String>)
                 "all",
                 ["==", "$type", "LineString"],
                 ["==", "brunnel", "tunnel"],
-                ["in", "class", "path", "track"]
+                ["in", "class", "path", "track"],
+                [">=", ["zoom"], detail.paths]
             ]))),
             paint: path_paint(&palette.structure, &palette.structure),
         },
@@ -817,7 +984,8 @@ fn build(palette: &Palette, hillshade: Option<String>, contours: Option<String>)
                 ["!=", "brunnel", "tunnel"],
                 ["!=", "brunnel", "bridge"],
                 ["in", "class", "path", "track"],
-                ["!=", "subclass", "pier"]
+                ["!=", "subclass", "pier"],
+                [">=", ["zoom"], detail.paths]
             ]))),
             paint: path_paint(&palette.path, &palette.cycleway),
         },
@@ -921,7 +1089,8 @@ fn build(palette: &Palette, hillshade: Option<String>, contours: Option<String>)
             filter: Some(Filter(json!([
                 "all",
                 ["==", "$type", "LineString"],
-                ["==", "class", "transit"]
+                ["==", "class", "transit"],
+                [">=", ["zoom"], detail.tram_lines]
             ]))),
             paint: Paint {
                 line_color: Some(palette.tram.clone()),
@@ -929,14 +1098,22 @@ fn build(palette: &Palette, hillshade: Option<String>, contours: Option<String>)
                 ..Default::default()
             },
         },
-        // boundaries_country
+        // boundaries_country, on land only, as the coast already shows where a country ends
         StyleLayer::Line {
             source: Some(SOURCE.into()),
             source_layer: "boundary".into(),
-            filter: Some(Filter(json!(["<=", "admin_level", 2]))),
+            filter: Some(Filter(json!([
+                "all",
+                ["<=", "admin_level", 2],
+                ["!=", "maritime", 1]
+            ]))),
             paint: Paint {
                 line_color: Some(palette.label.clone()),
-                line_width: Some(Float(json!(2))),
+                // Half as wide three zoom levels out.
+                line_width: Some(linear_zoom_interpolation(&[
+                    (f64::from(detail.borders) - 3.0, 1.0),
+                    (f64::from(detail.borders), 2.0),
+                ])),
                 ..Default::default()
             },
         },
@@ -948,7 +1125,8 @@ fn build(palette: &Palette, hillshade: Option<String>, contours: Option<String>)
                 "all",
                 ["==", "$type", "LineString"],
                 ["==", "brunnel", "bridge"],
-                ["in", "class", "path", "track"]
+                ["in", "class", "path", "track"],
+                [">=", ["zoom"], detail.paths]
             ]))),
             paint: path_paint(&palette.path, &palette.cycleway),
         },
@@ -1101,7 +1279,7 @@ fn build(palette: &Palette, hillshade: Option<String>, contours: Option<String>)
         StyleLayer::Symbol {
             source: Some(SOURCE.into()),
             source_layer: "transportation_name".into(),
-            minzoom: None,
+            minzoom: Some(detail.exits),
             filter: Some(Filter(json!(["==", "subclass", "junction"]))),
             layout: Layout {
                 icon_image: Some(json!("junction")),
@@ -1144,7 +1322,7 @@ fn build(palette: &Palette, hillshade: Option<String>, contours: Option<String>)
         StyleLayer::Symbol {
             source: Some(SOURCE.into()),
             source_layer: "place".into(),
-            minzoom: None,
+            minzoom: Some(detail.neighbourhoods),
             filter: Some(Filter(json!([
                 "in",
                 "class",
@@ -1172,7 +1350,7 @@ fn build(palette: &Palette, hillshade: Option<String>, contours: Option<String>)
         StyleLayer::Symbol {
             source: Some(SOURCE.into()),
             source_layer: "poi".into(),
-            minzoom: None,
+            minzoom: Some(detail.stations),
             filter: Some(Filter(json!([
                 "all",
                 ["==", "class", "railway"],
@@ -1243,12 +1421,14 @@ fn build(palette: &Palette, hillshade: Option<String>, contours: Option<String>)
         StyleLayer::Symbol {
             source: Some(SOURCE.into()),
             source_layer: "mountain_peak".into(),
-            minzoom: None,
+            minzoom: Some(detail.peaks),
             filter: Some(Filter(json!(["in", "class", "peak", "volcano"]))),
             layout: Layout {
                 icon_image: Some(json!("peak")),
                 text_field: Some(json!([
                     "case",
+                    ["<", ["zoom"], detail.peak_heights],
+                    ["get", "name"],
                     ["!has", "ele"],
                     ["get", "name"],
                     ["!has", "name"],
@@ -1274,10 +1454,10 @@ fn build(palette: &Palette, hillshade: Option<String>, contours: Option<String>)
         StyleLayer::Symbol {
             source: Some(SOURCE.into()),
             source_layer: "place".into(),
-            minzoom: None,
+            minzoom: Some(detail.regions),
             filter: Some(Filter(json!(["==", "class", "state"]))),
             layout: Layout {
-                text_field: Some(json!(["get", "name"])),
+                text_field: Some(place_name(detail.local_names)),
                 text_size: Some(linear_zoom_interpolation(&[(3.0, 11.0), (7.0, 16.0)])),
                 ..Default::default()
             },
@@ -1295,7 +1475,7 @@ fn build(palette: &Palette, hillshade: Option<String>, contours: Option<String>)
             minzoom: None,
             filter: Some(Filter(json!(["in", "class", "city", "town", "village"]))),
             layout: Layout {
-                text_field: Some(json!(["get", "name"])),
+                text_field: Some(place_name(detail.local_names)),
                 text_size: Some(settlement_text_size()),
                 // Keeps villages from packing edge to edge, the curve being Protomaps' own.
                 text_padding: Some(linear_zoom_interpolation(&[
@@ -1519,6 +1699,31 @@ mod tests {
     use serde_json::Value;
     use std::collections::HashMap;
 
+    #[test]
+    fn a_color_toward_the_background_keeps_part_of_its_contrast() {
+        let color = toward(&"#000000".into(), &"#ffffff".into(), 0.25);
+        assert_eq!(color.0, json!("#404040ff"));
+    }
+
+    #[test]
+    fn a_color_toward_the_background_keeps_its_opacity() {
+        let color = toward(&"#000000".into(), &"rgba(255, 255, 255, 0.8)".into(), 0.5);
+        assert_eq!(color.0, json!("#808080cc"));
+    }
+
+    #[test]
+    fn soft_palettes_fade_lines_and_text_but_not_halos() {
+        for (palette, soft) in [
+            (Palette::light(), Palette::soft_light()),
+            (Palette::dark(), Palette::soft_dark()),
+        ] {
+            assert_ne!(soft.road.0, palette.road.0);
+            assert_ne!(soft.label.0, palette.label.0);
+            assert_eq!(soft.casing.0, palette.casing.0);
+            assert_eq!(soft.background.0, palette.background.0);
+        }
+    }
+
     /// Size the style gives a label, found the way the renderer finds it: the layer which asks
     /// for this source layer and whose filter the feature passes.
     fn label_size(style: &Style, source: &str, properties: Value, zoom: u8) -> f32 {
@@ -1725,6 +1930,102 @@ mod tests {
                 2,
                 "{class}"
             );
+        }
+    }
+
+    #[test]
+    fn a_country_border_is_drawn_on_land_but_not_at_sea() {
+        let style = Waymark::new(Palette::light()).build();
+        let border = |maritime| {
+            let properties = json!({"admin_level": 2, "maritime": maritime});
+            line_widths(&style, "boundary", properties, 4).len()
+        };
+
+        assert_eq!(border(0), 1);
+        assert_eq!(border(1), 0);
+    }
+
+    fn quiet() -> Style {
+        Waymark::new(Palette::light())
+            .detail(Detail::quiet())
+            .build()
+    }
+
+    #[test]
+    fn quiet_detail_names_regions_only_from_up_close() {
+        let region = json!({"class": "state", "name": "Dolnośląskie"});
+
+        assert!(labels(&quiet(), "place", region.clone(), 4).is_empty());
+        assert_eq!(labels(&quiet(), "place", region, 5), ["Dolnośląskie"]);
+    }
+
+    #[test]
+    fn quiet_detail_names_places_in_english_from_afar() {
+        let city = json!({"class": "city", "name": "Wrocław", "name:en": "Wroclaw"});
+        let village = json!({"class": "village", "name": "Wilkszyn"});
+
+        assert_eq!(labels(&quiet(), "place", city.clone(), 5), ["Wroclaw"]);
+        assert_eq!(labels(&quiet(), "place", city, 6), ["Wrocław"]);
+        assert_eq!(labels(&quiet(), "place", village, 5), ["Wilkszyn"]);
+    }
+
+    #[test]
+    fn quiet_detail_draws_thinner_borders_from_afar() {
+        let border = json!({"admin_level": 2, "maritime": 0});
+
+        assert_eq!(line_widths(&quiet(), "boundary", border.clone(), 3), [1.0]);
+        assert_eq!(line_widths(&quiet(), "boundary", border, 6), [2.0]);
+    }
+
+    #[test]
+    fn quiet_detail_shows_peaks_and_then_their_heights_only_from_up_close() {
+        let peak = json!({"class": "peak", "name": "Śnieżka", "ele": 1603});
+
+        assert!(symbols(&quiet(), "mountain_peak", peak.clone(), 9).is_empty());
+        assert_eq!(
+            labels(&quiet(), "mountain_peak", peak.clone(), 10),
+            ["Śnieżka"]
+        );
+        assert_eq!(
+            labels(&quiet(), "mountain_peak", peak, 12),
+            ["Śnieżka\n1603 m"]
+        );
+    }
+
+    #[test]
+    fn quiet_detail_shows_neighbourhoods_stations_and_exits_only_from_up_close() {
+        let features = [
+            ("place", json!({"class": "suburb", "name": "Biskupin"}), 13),
+            (
+                "poi",
+                json!({"class": "railway", "subclass": "station", "name": "Wrocław Główny"}),
+                12,
+            ),
+            (
+                "transportation_name",
+                json!({"subclass": "junction", "name": "Wrocław Południe"}),
+                13,
+            ),
+        ];
+
+        for (source, properties, zoom) in features {
+            assert!(symbols(&quiet(), source, properties.clone(), zoom - 1).is_empty());
+            assert!(!symbols(&quiet(), source, properties, zoom).is_empty());
+        }
+    }
+
+    #[test]
+    fn quiet_detail_draws_paths_and_tram_lines_only_from_up_close() {
+        let lines = [
+            json!({"class": "path"}),
+            json!({"class": "track", "brunnel": "bridge"}),
+            json!({"class": "path", "brunnel": "tunnel"}),
+            json!({"class": "transit"}),
+        ];
+
+        for line in lines {
+            assert!(line_widths(&quiet(), "transportation", line.clone(), 14).is_empty());
+            assert!(!line_widths(&quiet(), "transportation", line, 15).is_empty());
         }
     }
 

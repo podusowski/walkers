@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 
 use walkers::sources::Attribution;
 use walkers::{
-    DemEncoding, Float, HttpOptions, HttpSource, Paint, Palette, PmTilesSource, Style, StyleLayer,
-    StyledSources, Waymark, json, sources,
+    DemEncoding, Detail, Float, HttpOptions, HttpSource, Paint, Palette, PmTilesSource, Style,
+    StyleLayer, StyledSources, Waymark, json, sources,
 };
 use walkers_extras::pmtiles_files;
 
@@ -121,23 +121,27 @@ fn cache_dir() -> Option<PathBuf> {
 }
 
 /// Maps the places can be drawn on top of, Walkers' own styles first, and OpenFreeMap in
-/// Waymark's dark colors with relief selected. PMTiles only show up when there is a file for them,
-/// and Mapbox only when an access token was given at compile time.
+/// Waymark's soft dark colors with relief selected. PMTiles only show up when there is a file for
+/// them, and Mapbox only when an access token was given at compile time.
 pub fn basemaps(egui_ctx: egui::Context, places: Places) -> Basemaps {
     let mut basemaps = Basemaps::new(egui_ctx, places);
 
     basemaps.add("OpenFreeMap with relief (dark)", |ctx, places| {
-        relief(Palette::dark(), ctx, places)
+        relief(Palette::soft_dark(), ctx, places)
     });
     basemaps.add("OpenFreeMap with relief (light)", |ctx, places| {
-        relief(Palette::light(), ctx, places)
+        relief(Palette::soft_light(), ctx, places)
     });
     basemaps.add("OpenFreeMap (dark)", |ctx, places| {
-        let style = Waymark::new(Palette::dark()).build();
+        let style = Waymark::new(Palette::soft_dark())
+            .detail(Detail::quiet())
+            .build();
         http(OPENMAPTILES, sources::OpenFreeMap, style, ctx, places)
     });
     basemaps.add("OpenFreeMap (light)", |ctx, places| {
-        let style = Waymark::new(Palette::light()).build();
+        let style = Waymark::new(Palette::soft_light())
+            .detail(Detail::quiet())
+            .build();
         http(OPENMAPTILES, sources::OpenFreeMap, style, ctx, places)
     });
     basemaps.add("OpenFreeMap over Geoportal", openfreemap_over_geoportal);
@@ -152,10 +156,14 @@ pub fn basemaps(egui_ctx: egui::Context, places: Places) -> Basemaps {
         &files,
         &[
             ("dark", OPENMAPTILES, || {
-                Waymark::new(Palette::dark()).build()
+                Waymark::new(Palette::soft_dark())
+                    .detail(Detail::quiet())
+                    .build()
             }),
             ("light", OPENMAPTILES, || {
-                Waymark::new(Palette::light()).build()
+                Waymark::new(Palette::soft_light())
+                    .detail(Detail::quiet())
+                    .build()
             }),
         ],
     );
@@ -319,10 +327,11 @@ fn ground(style: &Style) -> usize {
         .map_or(0, |index| index + 1)
 }
 
-/// OpenFreeMap in the colors of `palette`, with Mapterhorn's elevation shaded into relief and
-/// traced into contour lines.
+/// OpenFreeMap in the colors of `palette`, quiet from afar, with Mapterhorn's elevation shaded
+/// into relief and traced into contour lines.
 fn relief(palette: Palette, egui_ctx: &egui::Context, places: &Places) -> StyledSources {
     let style = Waymark::new(palette)
+        .detail(Detail::quiet())
         .hillshade("terrain")
         .contours("terrain")
         .build();
