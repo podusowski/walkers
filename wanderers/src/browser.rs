@@ -4,10 +4,11 @@ use std::io;
 use std::path::Path;
 
 use egui::{
-    Align, Align2, Button, Color32, CornerRadius, FontId, Frame, Key, Layout, Margin, Order, Panel,
-    Pos2, Response, RichText, ScrollArea, Stroke, StrokeKind, Ui, Window, vec2,
+    Align, Align2, Button, Color32, CornerRadius, FontId, Frame, Key, Layout, Margin, Modifiers,
+    Order, Panel, Pos2, Response, RichText, ScrollArea, Stroke, StrokeKind, Ui, Window, vec2,
 };
 
+use crate::ask::{Question, ask};
 use crate::journal::Journal;
 use crate::thumbnails::{self, ROUNDING, Thumbnails};
 
@@ -35,6 +36,12 @@ pub struct Browser {
 
     /// Paths within the journal's folder, in the order they were chosen.
     chosen: Vec<String>,
+
+    /// Those chosen when browsing started.
+    before: Vec<String>,
+
+    /// Asking whether to leave without the changes to what is chosen.
+    leaving: bool,
 }
 
 pub enum Outcome {
@@ -65,7 +72,9 @@ impl Browser {
             top,
             folder: String::new(),
             listing: Ok(Listing::default()),
+            before: chosen.clone(),
             chosen,
+            leaving: false,
         };
         browser.go(journal, folder);
         browser
@@ -114,7 +123,13 @@ impl Browser {
         }
     }
 
-    /// The window, starting with its middle at `center`.
+    /// What is chosen is not what was chosen when browsing started.
+    fn changed(&self) -> bool {
+        self.chosen != self.before
+    }
+
+    /// The window, starting with its middle at `center`. Leaving it without the changes to what
+    /// is chosen asks first.
     pub fn show(
         &mut self,
         ctx: &egui::Context,
@@ -129,6 +144,7 @@ impl Browser {
         let mut go_to = None;
         let mut toggled = None;
         let mut toggled_all = false;
+        let mut leave = false;
 
         Window::new("Choose photos")
             .open(&mut open)
@@ -155,9 +171,7 @@ impl Browser {
                                 if ui.add(done).clicked() {
                                     outcome = Outcome::Done(self.chosen.clone());
                                 }
-                                if ui.button("Cancel").clicked() {
-                                    outcome = Outcome::Cancel;
-                                }
+                                leave = ui.button("Cancel").clicked();
                             });
                         });
                     });
@@ -227,9 +241,29 @@ impl Browser {
             self.toggle_all();
         }
 
-        // Closed with the window's own button, or Escape.
-        if !open || ctx.input(|input| input.key_pressed(Key::Escape)) {
+        // Closed with the window's own button, or Escape. Escape is used up, so that it does not
+        // answer the question it brings up as well.
+        leave |= !open;
+        leave |=
+            !self.leaving && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
+        if leave && self.changed() {
+            self.leaving = true;
+        } else if leave {
             outcome = Outcome::Cancel;
+        }
+
+        if self.leaving {
+            let question = Question {
+                question: "Leave without your changes?".to_owned(),
+                kept: "The place keeps the photos it had.",
+                yes: "Leave",
+                no: "Keep choosing",
+            };
+            match ask(ctx, &question, center) {
+                Some(true) => outcome = Outcome::Cancel,
+                Some(false) => self.leaving = false,
+                None => {}
+            }
         }
         outcome
     }
@@ -453,6 +487,19 @@ mod tests {
         browser.toggle("a.jpg".to_owned());
 
         assert_eq!(browser.chosen, ["b.jpg"]);
+    }
+
+    #[test]
+    fn choosing_a_photo_and_unchoosing_it_again_changes_nothing() {
+        let folder = Folder::new("changed");
+        let mut browser = Browser::new(&folder.journal(), vec!["a.jpg".to_owned()]);
+        assert!(!browser.changed());
+
+        browser.toggle("b.jpg".to_owned());
+        assert!(browser.changed());
+
+        browser.toggle("b.jpg".to_owned());
+        assert!(!browser.changed());
     }
 
     #[test]

@@ -1,38 +1,47 @@
 //! The window with a journey, as a postcard, where its name, days, places and photos change.
 
-use egui::containers::menu::MenuButton;
 use egui::{
-    Align, Align2, Button, Color32, CornerRadius, CursorIcon, FontId, Frame, Id, Key, Layout, Mesh,
-    Modal, Order, Pos2, Rect, Response, RichText, Sense, Shape, Stroke, StrokeKind, TextEdit,
-    TextStyle, Ui, UiBuilder, Vec2, Window, pos2, vec2,
+    Align, Align2, Button, Color32, CornerRadius, CursorIcon, FontId, Frame, Id, Key, Layout,
+    Margin, Mesh, Order, Pos2, Rect, Response, RichText, ScrollArea, Sense, Shape, Stroke,
+    StrokeKind, TextEdit, TextStyle, Ui, UiBuilder, Vec2, Window, pos2, vec2,
 };
 use egui_extras::DatePickerButton;
 use jiff::civil::{Date, DateTime};
 use uuid::Uuid;
 use walkers::Position;
 
+use crate::ask::{Question, ask};
 use crate::browser::{self, Browser};
 use crate::guesses::Guess;
 use crate::journal::{Journal, Journey, Place};
 use crate::thumbnails::{self, LARGE, ROUNDING, Thumbnails, cover};
 
-/// Side of a photo in the row over the bottom right, in points.
-const PHOTO: f32 = 44.;
+/// Side of a photo in the strip along the bottom, in points.
+const PHOTO: f32 = 48.;
+
+/// Room between the photos in the strip, in points.
+const GAP: f32 = 6.;
+
+/// How far the frame of the photo shown reaches past it, in points.
+const FRAMED: f32 = 2.;
+
+/// Height of the name and day of a place over its photos, in points.
+const HEADER: f32 = 46.;
+
+/// Narrowest the name of a place over its photos gets, in points.
+const HEADER_WIDTH: f32 = 110.;
 
 /// Size of the journey's name, in points.
 const NAME: f32 = 32.;
 
 /// Size of a place's name, in points.
-const PLACE_NAME: f32 = 18.;
+const PLACE_NAME: f32 = 15.;
 
 /// How a day of the journey is written, such as "Sunday, 13 July 2025".
 const DAY: &str = "%A, %-d %B %Y";
 
-/// How the day a place was visited on is written, such as "Sunday, 13 July".
-const PLACE_DAY: &str = "%A, %-d %B";
-
-/// Room for each stop of the route, in points.
-const STOP: f32 = 24.;
+/// How the day a place was visited on is written, such as "Sun 13 Jul".
+const PLACE_DAY: &str = "%a %-d %b";
 
 /// Largest the window starts, in points.
 const MOST: egui::Vec2 = vec2(960., 720.);
@@ -59,8 +68,11 @@ enum Focus {
 enum Removing {
     Journey,
 
-    /// The place shown.
-    Place,
+    /// The place, by its index among the journey's.
+    Place(usize),
+
+    /// The photo, by the index of its place and its own index there.
+    Photo(usize, usize),
 }
 
 /// A journey open in its window: a new one, one of the journal's, or one guessed from the photos.
@@ -198,6 +210,35 @@ impl Postcard {
         self.shown = shown;
     }
 
+    /// Take the photo at index `photo` out of the place at index `place`. The photo shown stays
+    /// shown.
+    fn take_out(&mut self, place: usize, photo: usize) {
+        let Some(found) = self.journey.places.get_mut(place) else {
+            return;
+        };
+        if photo >= found.photos.len() {
+            return;
+        }
+        found.photos.remove(photo);
+        if place == self.place && photo < self.shown {
+            self.shown -= 1;
+        }
+    }
+
+    /// Take the place at `index` out of the journey. The place shown stays shown, or else the one
+    /// before it.
+    fn remove_place(&mut self, index: usize) {
+        if index >= self.journey.places.len() {
+            return;
+        }
+        self.journey.places.remove(index);
+        if index < self.place {
+            self.place -= 1;
+        } else if index == self.place {
+            self.go((index.saturating_sub(1), 0));
+        }
+    }
+
     /// A name is being typed, so the journey is not worth saving yet.
     pub fn typing(&self) -> bool {
         self.typing
@@ -277,6 +318,8 @@ pub fn show(
 ) -> Outcome {
     let mut outcome = Outcome::StillOpen;
     let size = (map.size() - egui::Vec2::splat(2. * MARGIN)).min(MOST);
+    // As it was before this frame, since the name gives up the keyboard on Escape.
+    let typing = postcard.typing;
 
     let window = Window::new("Journey")
         .id(Id::unique("journey"))
@@ -294,20 +337,25 @@ pub fn show(
 
     let center = window.map_or(map.center(), |window| window.response.rect.center());
 
-    // Escape closes the photo browser first, while it is open.
-    let escaped = postcard.browser.is_none() && ctx.input(|input| input.key_pressed(Key::Escape));
+    // Escape closes the photo browser first, while it is open. While a name is typed, it only
+    // stops the typing, as the name gives up the keyboard on it.
+    let escaped =
+        postcard.browser.is_none() && !typing && ctx.input(|input| input.key_pressed(Key::Escape));
     choose_photos(ctx, postcard, journal, thumbnails, center);
 
     if let Some(removing) = postcard.removing {
-        let answer = ask_to_remove(ctx, &question(postcard, removing), center);
+        let answer = ask(ctx, &question(postcard, removing), center);
         if answer.is_some() {
             postcard.removing = None;
         }
         return match (answer, removing) {
             (Some(true), Removing::Journey) => Outcome::Remove,
-            (Some(true), Removing::Place) => {
-                postcard.journey.places.remove(postcard.place);
-                postcard.go((postcard.place.saturating_sub(1), 0));
+            (Some(true), Removing::Place(index)) => {
+                postcard.remove_place(index);
+                Outcome::StillOpen
+            }
+            (Some(true), Removing::Photo(place, photo)) => {
+                postcard.take_out(place, photo);
                 Outcome::StillOpen
             }
             _ => Outcome::StillOpen,
@@ -321,26 +369,52 @@ pub fn show(
 }
 
 /// What to ask before `removing`.
-fn question(postcard: &Postcard, removing: Removing) -> String {
+fn question(postcard: &Postcard, removing: Removing) -> Question {
     let journey = &postcard.journey;
-    match removing {
-        Removing::Journey if journey.name.trim().is_empty() => {
-            "Remove this journey from the journal?".to_owned()
+    let named = |name: &str| !name.trim().is_empty();
+    let question = match removing {
+        Removing::Journey if named(&journey.name) => {
+            format!("Remove {} from the journal?", journey.name)
         }
-        Removing::Journey => format!("Remove {} from the journal?", journey.name),
-        Removing::Place => match postcard.place() {
-            Some(place) if !place.name.trim().is_empty() => {
+        Removing::Journey => "Remove this journey from the journal?".to_owned(),
+        Removing::Place(index) => match journey.places.get(index) {
+            Some(place) if named(&place.name) => {
                 format!("Remove {} from the journey?", place.name)
             }
             _ => "Remove this place from the journey?".to_owned(),
         },
+        Removing::Photo(place, photo) => {
+            let place = journey.places.get(place);
+            let path = place.and_then(|place| place.photos.get(photo));
+            // Only the file's name, without the folders.
+            let file = path.and_then(|path| path.rsplit('/').next());
+            match (file, place.map(|place| journey.name_of(place))) {
+                (Some(file), Some(name)) if named(name) => format!("Take {file} out of {name}?"),
+                (Some(file), _) => format!("Take {file} out of this place?"),
+                _ => "Take this photo out of the place?".to_owned(),
+            }
+        }
+    };
+    match removing {
+        Removing::Photo(..) => Question {
+            question,
+            kept: "The photo stays where it is.",
+            yes: "Take it out",
+            no: "Keep it",
+        },
+        _ => Question {
+            question,
+            kept: "Its photos stay where they are.",
+            yes: "Remove",
+            no: "Keep it",
+        },
     }
 }
 
-/// The photo shown filling the window. Over it: the journey's name and days, and its places, at the
-/// bottom left, the photos of the place shown at the bottom right, and buttons to close and for
-/// more at the top right. A guessed journey also has buttons to add it or say it was no journey at
-/// the top left.
+/// The photo shown filling the window. Over it: the journey's name and days at the bottom left,
+/// over the strip of the photos of all its places along the bottom, and buttons to close and to
+/// remove the journey at the top right. A guessed journey also has buttons to add it or say it
+/// was no journey at the top left.
 fn front(
     ui: &mut Ui,
     postcard: &mut Postcard,
@@ -363,24 +437,74 @@ fn front(
         shadow,
         Color32::TRANSPARENT,
     );
-    let shadow = Color32::from_black_alpha(200);
+    let shadow = Color32::from_black_alpha(210);
     shade(
         ui,
-        all.with_min_y(all.bottom() - 260.),
+        all.with_min_y(all.bottom() - 280.),
         Color32::TRANSPARENT,
         shadow,
     );
 
-    let closed = round(ui, all.right_top() + vec2(-26., 26.), 16., "✕").clicked();
-    more(ui, postcard, journal, all.right_top() + vec2(-66., 26.));
+    let closed = round(ui, "close", all.right_top() + vec2(-26., 26.), 16., "✕").clicked();
+    if matches!(postcard.kind, Kind::InJournal)
+        && round(ui, "remove", all.right_top() + vec2(-66., 26.), 16., "🗑")
+            .on_hover_text("Remove the journey")
+            .clicked()
+    {
+        postcard.removing = Some(Removing::Journey);
+    }
     let not_a_journey = from_photos(ui, postcard, all.left_top() + vec2(20., 10.));
     arrows(ui, postcard, all);
-    let add_place = about(ui, postcard, all);
-    row(ui, postcard, journal, thumbnails, all);
+
+    let focus = postcard.focus.take();
+    let height = PHOTO
+        + if postcard.journey.places.len() > 1 {
+            HEADER
+        } else {
+            0.
+        };
+    // Across the whole window, so that the photos scroll out at its edges.
+    let bottom = Rect::from_min_max(
+        pos2(all.left(), all.bottom() - 16. - height - FRAMED),
+        pos2(all.right(), all.bottom() - 16. + FRAMED),
+    );
+    let done = strip(
+        ui,
+        postcard,
+        journal,
+        thumbnails,
+        bottom,
+        focus == Some(Focus::Place),
+    );
+    let above = Rect::from_min_max(
+        pos2(all.left() + 24., bottom.top() - 140.),
+        pos2(all.center().x + 60., bottom.top() - 14.),
+    );
+    let naming = about(
+        ui,
+        &mut postcard.journey,
+        above,
+        focus == Some(Focus::Journey),
+    );
+    postcard.typing = naming || done.typing;
+
+    if let Some(shown) = done.show {
+        postcard.go(shown);
+    }
+    if let Some((place, photo)) = done.take_out {
+        postcard.removing = Some(Removing::Photo(place, photo));
+    }
+    if let Some(place) = done.choose {
+        postcard.go((place, 0));
+        choose_from(postcard, journal);
+    }
+    if let Some(place) = done.remove {
+        postcard.removing = Some(Removing::Place(place));
+    }
 
     if not_a_journey {
         Outcome::NotAJourney
-    } else if add_place {
+    } else if done.add_place {
         Outcome::AddPlace
     } else if closed {
         Outcome::Close
@@ -479,11 +603,20 @@ fn shade(ui: &Ui, rect: Rect, top: Color32, bottom: Color32) {
     ui.painter().add(Shape::mesh(mesh));
 }
 
-/// A round button over the photo, which lets the photo show through.
-fn round(ui: &mut Ui, center: Pos2, radius: f32, text: &str) -> Response {
+/// A round button over the photo, which lets the photo show through. It takes no room in `ui`, so
+/// it shows and goes away without moving anything.
+fn round(
+    ui: &mut Ui,
+    id_salt: impl egui::AsIdSalt,
+    center: Pos2,
+    radius: f32,
+    text: &str,
+) -> Response {
     let rect = Rect::from_center_size(center, Vec2::splat(2. * radius));
-    let response = ui.interact(rect, ui.scope_id().with(text), Sense::click());
-    let alpha = if response.hovered() { 170 } else { 110 };
+    let response = ui
+        .interact(rect, ui.scope_id().with(id_salt), Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand);
+    let alpha = if response.hovered() { 200 } else { 130 };
     ui.painter()
         .circle_filled(center, radius, Color32::from_black_alpha(alpha));
     ui.painter().text(
@@ -496,121 +629,49 @@ fn round(ui: &mut Ui, center: Pos2, radius: f32, text: &str) -> Response {
     response
 }
 
-/// A menu of what else can be done with the journey and the place shown, behind a round button at
-/// `center`.
-fn more(ui: &mut Ui, postcard: &mut Postcard, journal: &Journal, center: Pos2) {
-    let rect = Rect::from_center_size(center, Vec2::splat(32.));
-    ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
-        dark_buttons(ui);
-        let visuals = ui.visuals_mut();
-        for widget in [
-            &mut visuals.widgets.inactive,
-            &mut visuals.widgets.hovered,
-            &mut visuals.widgets.active,
-        ] {
-            widget.corner_radius = CornerRadius::same(16);
-        }
-
-        let button = Button::new(RichText::new("⋯").size(16.)).min_size(rect.size());
-        MenuButton::from_button(button).ui(ui, |ui| {
-            ui.visuals_mut().override_text_color = None;
-            if ui.button("Choose photos…").clicked() {
-                choose_from(postcard, journal);
-            }
-            if !postcard.photos().is_empty()
-                && ui.button("Take this photo out of the place").clicked()
-            {
-                let shown = postcard.shown;
-                if let Some(place) = postcard.journey.places.get_mut(postcard.place) {
-                    place.photos.remove(shown);
-                }
-            }
-            let more_places = postcard.journey.places.len() > 1;
-            let in_journal = matches!(postcard.kind, Kind::InJournal);
-            if more_places || in_journal {
-                ui.separator();
-            }
-            if more_places && ui.button("Remove this place…").clicked() {
-                postcard.removing = Some(Removing::Place);
-            }
-            if in_journal && ui.button("Remove the journey…").clicked() {
-                postcard.removing = Some(Removing::Journey);
-            }
-        });
-    });
-}
-
 /// Buttons over the sides of `rect` to show the photo before or after, while it is pointed at.
 fn arrows(ui: &mut Ui, postcard: &mut Postcard, rect: Rect) {
     if !ui.rect_contains_pointer(rect) {
         return;
     }
 
-    let middle = rect.left_center().y - 40.;
+    let middle = rect.left_center().y - 60.;
     if let Some(previous) = postcard.previous()
-        && round(ui, pos2(rect.left() + 32., middle), 20., "‹").clicked()
+        && round(ui, "previous", pos2(rect.left() + 32., middle), 20., "‹").clicked()
     {
         postcard.go(previous);
     }
     if let Some(next) = postcard.next()
-        && round(ui, pos2(rect.right() - 32., middle), 20., "›").clicked()
+        && round(ui, "next", pos2(rect.right() - 32., middle), 20., "›").clicked()
     {
         postcard.go(next);
     }
 }
 
-/// Over the bottom left of `rect`, from the bottom up: the journey's days, its name, and, if it
-/// has more than one place, the name and day of the place shown, and the places as stops on a
-/// route. Then a button to add a place. The name which is new takes the keyboard. Returns whether
-/// to add a place.
-fn about(ui: &mut Ui, postcard: &mut Postcard, rect: Rect) -> bool {
-    let left = Rect::from_min_max(
-        pos2(rect.left() + 24., rect.bottom() - 220.),
-        pos2(rect.center().x + 60., rect.bottom() - 16.),
-    );
-    let mut add_place = false;
+/// Over the bottom left of `rect`, from the bottom up: the journey's days and its name, which
+/// takes the keyboard if `focus`. Returns whether the name has the keyboard.
+fn about(ui: &mut Ui, journey: &mut Journey, rect: Rect, focus: bool) -> bool {
     let layout = Layout::bottom_up(Align::Min);
-    ui.scope_builder(UiBuilder::new().max_rect(left).layout(layout), |ui| {
+    ui.scope_builder(UiBuilder::new().max_rect(rect).layout(layout), |ui| {
         ui.spacing_mut().item_spacing.y = 6.;
-        let focus = postcard.focus.take();
-
-        let days = days(ui, &mut postcard.journey);
+        let days = days(ui, journey);
         outline(ui, &days);
 
         let name = ui.add(
-            TextEdit::singleline(&mut postcard.journey.name)
+            TextEdit::singleline(&mut journey.name)
                 .hint_text(RichText::new("Name the journey").size(NAME))
                 .font(FontId::proportional(NAME))
                 .text_color(Color32::WHITE)
                 .frame(Frame::NONE)
                 .desired_width(ui.available_width()),
         );
-        if focus == Some(Focus::Journey) {
+        if focus {
             name.request_focus();
         }
         outline(ui, &name);
-        let mut typing = name.has_focus();
-
-        if postcard.journey.places.len() > 1 {
-            let place = place(ui, postcard, focus == Some(Focus::Place));
-            typing |= place.has_focus();
-
-            ui.add_space(4.);
-            let (stop, add) = route(ui, &postcard.journey, postcard.place);
-            if let Some(stop) = stop {
-                postcard.go((stop, 0));
-            }
-            add_place = add;
-        } else {
-            ui.add_space(4.);
-            ui.scope(|ui| {
-                dark_buttons(ui);
-                add_place = ui.button("＋ Add a place").clicked();
-            });
-        }
-        postcard.typing = typing;
-    });
-    add_place
+        name.has_focus()
+    })
+    .inner
 }
 
 /// The journey's days, written out, which open calendars. A journey of one day has a button to
@@ -665,100 +726,229 @@ fn days(ui: &mut Ui, journey: &mut Journey) -> Response {
     .inner
 }
 
-/// The name of the place shown, which takes the keyboard if `focus`, and the day it was visited
-/// on. Returns the name's response.
-fn place(ui: &mut Ui, postcard: &mut Postcard, focus: bool) -> Response {
-    let journey = postcard.journey.name.clone();
-    let Some(place) = postcard.journey.places.get_mut(postcard.place) else {
-        return ui.label("");
-    };
+/// What was done in the strip of photos, to be done to the journey once it is drawn.
+#[derive(Default)]
+struct Strip {
+    /// The place and the photo to show.
+    show: Option<(usize, usize)>,
 
-    ui.horizontal(|ui| {
-        let hint = if journey.trim().is_empty() {
-            "Name the place"
-        } else {
-            &journey
-        };
-        let name = ui.add(
-            TextEdit::singleline(&mut place.name)
-                .hint_text(RichText::new(hint).size(PLACE_NAME))
-                .font(FontId::proportional(PLACE_NAME))
-                .text_color(Color32::WHITE)
-                .frame(Frame::NONE)
-                .desired_width(220.),
-        );
-        if focus {
-            name.request_focus();
-        }
-        outline(ui, &name);
+    /// The place to choose photos for.
+    choose: Option<usize>,
 
-        ui.scope(|ui| {
-            ui.visuals_mut().button_frame = false;
-            ui.visuals_mut().override_text_color = Some(Color32::from_white_alpha(170));
-            let day = match &mut place.date {
-                Some(date) => ui.add(
-                    DatePickerButton::new(date)
-                        .id_salt("place day")
-                        .format(PLACE_DAY)
-                        .show_icon(false),
-                ),
-                None => {
-                    let add = ui.button("Add the day");
-                    if add.clicked() {
-                        place.date = Some(today());
-                    }
-                    add
-                }
-            };
-            outline(ui, &day);
-        });
-        name
-    })
-    .inner
+    /// The place and the photo to take out of it.
+    take_out: Option<(usize, usize)>,
+
+    /// The place to remove.
+    remove: Option<usize>,
+
+    add_place: bool,
+
+    /// A place's name has the keyboard.
+    typing: bool,
 }
 
-/// The journey's places as stops on a line, the place `shown` standing out, and a button to add
-/// one more. Pointing at a stop tells its name. Returns the stop clicked, by its index, and whether
-/// to add a place.
-fn route(ui: &mut Ui, journey: &Journey, shown: usize) -> (Option<usize>, bool) {
-    let mut clicked = None;
-    let mut add = false;
-    ui.horizontal(|ui| {
-        let size = vec2(STOP * journey.places.len() as f32, 20.);
-        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-        let center =
-            |index: usize| pos2(rect.left() + STOP * (index as f32 + 0.5), rect.center().y);
-
-        let line = Stroke::new(2., Color32::from_white_alpha(120));
-        ui.painter()
-            .line_segment([center(0), center(journey.places.len() - 1)], line);
-
-        for (index, place) in journey.places.iter().enumerate() {
-            let stop = Rect::from_center_size(center(index), Vec2::splat(STOP));
-            let response = ui
-                .interact(stop, ui.scope_id().with(("stop", place.id)), Sense::click())
-                .on_hover_cursor(CursorIcon::PointingHand)
-                .on_hover_text(journey.name_of(place));
-            if response.clicked() {
-                clicked = Some(index);
-            }
-
-            let painter = ui.painter();
-            if index == shown {
-                painter.circle(center(index), 7., Color32::WHITE, Stroke::NONE);
-            } else {
-                let alpha = if response.hovered() { 230 } else { 150 };
-                let fill = Color32::from_black_alpha(160);
-                let ring = Stroke::new(2., Color32::from_white_alpha(alpha));
-                painter.circle(center(index), 5., fill, ring);
-            }
-        }
-
-        ui.add_space(6.);
-        dark_buttons(ui);
-        add = ui.button("＋ Place").clicked();
+/// The photos of all the places in one row along the bottom of `rect`, which scrolls to the photo
+/// shown. With more than one place, each place's photos are under its name and day, and those of
+/// the place shown stand out. Each place ends with a tile to add photos to it, and the row ends
+/// with a tile to add a place. The name of the place shown takes the keyboard if `focus`.
+fn strip(
+    ui: &mut Ui,
+    postcard: &mut Postcard,
+    journal: &Journal,
+    thumbnails: &Thumbnails,
+    rect: Rect,
+    focus: bool,
+) -> Strip {
+    let mut done = Strip::default();
+    let shown = (postcard.place, postcard.shown);
+    let id = ui.scope_id().with("strip");
+    let moved = ui.data_mut(|data| {
+        let before = data.get_temp(id);
+        data.insert_temp(id, shown);
+        before != Some(shown)
     });
-    (clicked, add)
+    let journey = postcard.journey.name.clone();
+    let places = &mut postcard.journey.places;
+    let headers = places.len() > 1;
+    let height = rect.height() - 2. * FRAMED;
+
+    ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
+        ScrollArea::horizontal().id_salt(id).show(ui, |ui| {
+            // Lined up with the journey's name, and with room for the frame of the photo shown.
+            let margin = Margin::symmetric(24, FRAMED as i8);
+            Frame::NONE.inner_margin(margin).show(ui, |ui| {
+                // Along the bottom, as the button to add a place is lower than a place.
+                ui.with_layout(Layout::left_to_right(Align::Max), |ui| {
+                    ui.spacing_mut().item_spacing.x = GAP;
+                    let count = places.len();
+                    for (index, place) in places.iter_mut().enumerate() {
+                        if index > 0 {
+                            divider(ui, height);
+                        }
+                        let current = index == shown.0;
+                        let group = ui.push_id(place.id, |ui| {
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 2.;
+                                if headers {
+                                    let width =
+                                        (place.photos.len() + 1) as f32 * (PHOTO + GAP) - GAP;
+                                    let name = header(ui, place, &journey, current, width, focus);
+                                    done.typing |= name.has_focus();
+                                    if name.gained_focus() && !current {
+                                        done.show = Some((index, 0));
+                                    }
+                                    ui.add_space(4.);
+                                }
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = GAP;
+                                    for (photo, path) in place.photos.iter().enumerate() {
+                                        let path = journal.photo(path);
+                                        let dim = match (current, headers) {
+                                            (true, true) => 40,
+                                            _ => 110,
+                                        };
+                                        let response = tile(
+                                            ui,
+                                            thumbnails,
+                                            &path,
+                                            shown == (index, photo),
+                                            dim,
+                                        );
+                                        if response.clicked() {
+                                            done.show = Some((index, photo));
+                                        }
+                                        if moved && shown == (index, photo) {
+                                            response.scroll_to_me(Some(Align::Center));
+                                        }
+                                        if ui.rect_contains_pointer(response.rect) {
+                                            let center = response.rect.right_top() + vec2(-9., 9.);
+                                            let out =
+                                                round(ui, ("take out", photo), center, 8., "✕");
+                                            if out
+                                                .on_hover_text("Take it out of the place")
+                                                .clicked()
+                                            {
+                                                done.take_out = Some((index, photo));
+                                            }
+                                        }
+                                    }
+                                    let more = ghost(ui, "＋", PHOTO)
+                                        .on_hover_text("Add photos to this place");
+                                    if more.clicked() {
+                                        done.choose = Some(index);
+                                    }
+                                });
+                            })
+                            .response
+                        });
+
+                        let group = group.inner.rect;
+                        if headers && count > 1 && ui.rect_contains_pointer(group) {
+                            let center = group.right_top() + vec2(-9., 9.);
+                            let remove = round(ui, ("remove", index), center, 9., "✕");
+                            if remove.on_hover_text("Remove this place").clicked() {
+                                done.remove = Some(index);
+                            }
+                        }
+                    }
+                    divider(ui, height);
+                    if ghost(ui, "＋ Place", 2. * PHOTO)
+                        .on_hover_text("Put a pin on the map for another place")
+                        .clicked()
+                    {
+                        done.add_place = true;
+                    }
+                });
+            });
+        });
+    });
+    done
+}
+
+/// The name of `place` and the day it was visited on, over its photos, at least `width` wide.
+/// Dimmed unless it is the place `shown`. Its name takes the keyboard if it is shown and `focus`.
+/// Returns the name's response.
+fn header(
+    ui: &mut Ui,
+    place: &mut Place,
+    journey: &str,
+    shown: bool,
+    width: f32,
+    focus: bool,
+) -> Response {
+    let alpha = if shown { 255 } else { 150 };
+    let hint = if journey.trim().is_empty() {
+        "Name the place"
+    } else {
+        journey
+    };
+    let name = ui.add(
+        TextEdit::singleline(&mut place.name)
+            .hint_text(RichText::new(hint).size(PLACE_NAME))
+            .font(FontId::proportional(PLACE_NAME))
+            .text_color(Color32::from_white_alpha(alpha))
+            .frame(Frame::NONE)
+            .margin(Margin::ZERO)
+            .desired_width(width.max(HEADER_WIDTH)),
+    );
+    if shown && focus {
+        name.request_focus();
+    }
+    outline(ui, &name);
+
+    ui.scope(|ui| {
+        ui.visuals_mut().button_frame = false;
+        ui.visuals_mut().override_text_color = Some(Color32::from_white_alpha(alpha / 3 * 2));
+        ui.spacing_mut().button_padding = Vec2::ZERO;
+        let day = match &mut place.date {
+            Some(date) => ui.add(
+                DatePickerButton::new(date)
+                    .id_salt("place day")
+                    .format(PLACE_DAY)
+                    .show_icon(false),
+            ),
+            None => {
+                let add = ui.button("Add the day");
+                if add.clicked() {
+                    place.date = Some(today());
+                }
+                add
+            }
+        };
+        outline(ui, &day);
+    });
+    name
+}
+
+/// A thin line between the places in the strip, `height` tall.
+fn divider(ui: &mut Ui, height: f32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(1., height), Sense::hover());
+    ui.painter()
+        .rect_filled(rect, 0., Color32::from_white_alpha(70));
+}
+
+/// A tile as tall as a photo and `width` wide, with `text` in it, to add something.
+fn ghost(ui: &mut Ui, text: &str, width: f32) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(width, PHOTO), Sense::click());
+    let response = response.on_hover_cursor(CursorIcon::PointingHand);
+    let alpha = if response.hovered() { 230 } else { 120 };
+    let corner_radius = CornerRadius::same(ROUNDING);
+    ui.painter()
+        .rect_filled(rect, corner_radius, Color32::from_black_alpha(alpha / 2));
+    ui.painter().rect_stroke(
+        rect,
+        corner_radius,
+        Stroke::new(1., Color32::from_white_alpha(alpha)),
+        StrokeKind::Inside,
+    );
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        text,
+        FontId::proportional(16.),
+        Color32::from_white_alpha(alpha),
+    );
+    response
 }
 
 /// A faint frame around what changes in place, while it is pointed at or typed in.
@@ -778,56 +968,15 @@ fn outline(ui: &Ui, response: &Response) {
     );
 }
 
-/// The photos of the place shown, in a row over the bottom right of `rect`, as many as fit around
-/// the one shown. Clicking one shows it.
-fn row(
+/// A photo in the strip, cut to a square. Framed if it is `shown`, or else dimmed by `dim` unless
+/// it is pointed at.
+fn tile(
     ui: &mut Ui,
-    postcard: &mut Postcard,
-    journal: &Journal,
     thumbnails: &Thumbnails,
-    rect: Rect,
-) {
-    let count = postcard.photos().len();
-    if count < 2 {
-        return;
-    }
-
-    let step = PHOTO + 6.;
-    // The left half is for the names.
-    let fit = (((rect.width() / 2. - 70.) / step) as usize).clamp(1, count);
-    let first = postcard.shown.saturating_sub(fit / 2).min(count - fit);
-    let width = fit as f32 * step;
-    let right = Rect::from_min_size(
-        pos2(rect.right() - 20. - width, rect.bottom() - 20. - PHOTO),
-        vec2(width, PHOTO),
-    );
-
-    let mut taken_out = None;
-    let layout = Layout::left_to_right(Align::Center);
-    ui.scope_builder(UiBuilder::new().max_rect(right).layout(layout), |ui| {
-        ui.spacing_mut().item_spacing.x = step - PHOTO;
-        for index in first..first + fit {
-            let path = journal.photo(&postcard.photos()[index]);
-            let response = tile(ui, thumbnails, &path, index == postcard.shown);
-            if response.clicked() {
-                postcard.shown = index;
-            }
-            response.context_menu(|ui| {
-                if ui.button("Take out of the place").clicked() {
-                    taken_out = Some(index);
-                }
-            });
-        }
-    });
-
-    if let (Some(index), Some(place)) = (taken_out, postcard.journey.places.get_mut(postcard.place))
-    {
-        place.photos.remove(index);
-    }
-}
-
-/// A photo in the row, cut to a square. Dimmed unless it is shown or pointed at.
-fn tile(ui: &mut Ui, thumbnails: &Thumbnails, path: &std::path::Path, shown: bool) -> Response {
+    path: &std::path::Path,
+    shown: bool,
+    dim: u8,
+) -> Response {
     let response = thumbnails::tile(ui, thumbnails, path, PHOTO);
     let rect = response.rect;
 
@@ -842,7 +991,7 @@ fn tile(ui: &mut Ui, thumbnails: &Thumbnails, path: &std::path::Path, shown: boo
         ui.painter().rect_filled(
             rect,
             CornerRadius::same(ROUNDING),
-            Color32::from_black_alpha(100),
+            Color32::from_black_alpha(dim),
         );
     }
     response
@@ -851,35 +1000,6 @@ fn tile(ui: &mut Ui, thumbnails: &Thumbnails, path: &std::path::Path, shown: boo
 /// Opens the window to choose the photos of the place shown in.
 fn choose_from(postcard: &mut Postcard, journal: &Journal) {
     postcard.browser = Some(Browser::new(journal, postcard.photos().to_vec()));
-}
-
-/// Asks `question` in the middle of the journey's window at `center`, with everything else out of
-/// reach. Returns the answer, once there is one. Escape or a click beside it is a no.
-fn ask_to_remove(ctx: &egui::Context, question: &str, center: Pos2) -> Option<bool> {
-    let mut answer = None;
-
-    let area = Modal::default_area(Id::unique("remove"))
-        .anchor(Align2::CENTER_CENTER, center - ctx.content_rect().center());
-    let modal = Modal::new(Id::unique("remove")).area(area).show(ctx, |ui| {
-        ui.set_max_width(320.);
-        ui.heading(question);
-        ui.label("Its photos stay where they are.");
-        ui.add_space(8.);
-
-        ui.horizontal(|ui| {
-            if ui.button("Remove").clicked() {
-                answer = Some(true);
-            }
-            if ui.button("Keep it").clicked() {
-                answer = Some(false);
-            }
-        });
-    });
-
-    if modal.should_close() && answer.is_none() {
-        answer = Some(false);
-    }
-    answer
 }
 
 /// The window to choose the photos of the place shown in, while it is open, starting in the middle
@@ -973,6 +1093,51 @@ mod tests {
         assert_eq!(postcard.place, 3);
         assert_eq!(postcard.place().unwrap().date, Some(day));
         assert!(postcard.focus == Some(Focus::Place));
+    }
+
+    #[test]
+    fn the_photo_shown_stays_shown_when_one_before_it_is_taken_out() {
+        let mut postcard = lanzarote();
+        postcard.go((0, 1));
+
+        postcard.take_out(0, 0);
+
+        assert_eq!(postcard.photos(), ["b.jpg"]);
+        assert_eq!(postcard.shown, 0);
+    }
+
+    #[test]
+    fn the_place_shown_stays_shown_when_one_before_it_is_removed() {
+        let mut postcard = lanzarote();
+        postcard.go((2, 0));
+        let shown = postcard.place().unwrap().id;
+
+        postcard.remove_place(0);
+
+        assert_eq!(postcard.place().unwrap().id, shown);
+    }
+
+    #[test]
+    fn the_place_before_is_shown_when_the_one_shown_is_removed() {
+        let mut postcard = lanzarote();
+        let before = postcard.journey.places[1].id;
+        postcard.go((2, 0));
+
+        postcard.remove_place(2);
+
+        assert_eq!(postcard.place().unwrap().id, before);
+    }
+
+    #[test]
+    fn taking_a_photo_out_asks_about_it_by_its_file_and_its_place() {
+        let mut postcard = lanzarote();
+        postcard.journey.places[0].photos[1] = "2025/Lanzarote/DSC02872.jpg".to_owned();
+        postcard.journey.places[0].name = "Teguise".to_owned();
+
+        let asked = question(&postcard, Removing::Photo(0, 1));
+
+        assert_eq!(asked.question, "Take DSC02872.jpg out of Teguise?");
+        assert_eq!(asked.yes, "Take it out");
     }
 
     #[test]

@@ -1,10 +1,10 @@
 //! The journal's journeys, listed by when they started.
 
 use egui::{
-    Align, Button, Color32, CornerRadius, Frame, Layout, Margin, Response, RichText, ScrollArea,
-    Sense, Separator, Shape, Ui, UiBuilder, vec2,
+    Align, Button, CollapsingHeader, Color32, CornerRadius, Frame, Layout, Margin, Response,
+    RichText, ScrollArea, Sense, Separator, Shape, Ui, UiBuilder, vec2,
 };
-use jiff::civil::Date;
+use jiff::civil::{Date, DateTime};
 use uuid::Uuid;
 
 use crate::guesses::Guess;
@@ -71,6 +71,10 @@ pub struct Picked {
 
     /// The guess, by its place among them, was no journey.
     pub not_a_journey: Option<usize>,
+
+    /// The time which was no journey, by its place among the journal's, is to be guessed from
+    /// again.
+    pub bring_back: Option<usize>,
 }
 
 /// What reading the photos found so far.
@@ -159,6 +163,7 @@ pub fn show(
                         picked.set_home = ui.add_enabled(!pinning, change).clicked();
                     });
                 });
+                picked.bring_back = not_journeys(ui, &journal.not_journeys);
             }
         }
     });
@@ -283,6 +288,37 @@ fn photos(
         }
     });
     clicked
+}
+
+/// The times which were no journey, newest first, folded away. Each has a button to guess from
+/// its photos again. Returns the one to guess from again, by its place among them.
+fn not_journeys(ui: &mut Ui, spans: &[[DateTime; 2]]) -> Option<usize> {
+    if spans.is_empty() {
+        return None;
+    }
+
+    let mut newest_first: Vec<(usize, &[DateTime; 2])> = spans.iter().enumerate().collect();
+    newest_first.sort_by_key(|(_, [first, _])| std::cmp::Reverse(*first));
+
+    let mut brought_back = None;
+    ui.add_space(4.);
+    CollapsingHeader::new(RichText::new(format!("Not journeys · {}", spans.len())).weak())
+        .id_salt("not journeys")
+        .show(ui, |ui| {
+            for (index, [first, last]) in newest_first {
+                ui.horizontal(|ui| {
+                    ui.weak(days(first.date(), last.date()));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let again = Button::new("Bring back").small();
+                        let again = ui.add(again).on_hover_text("Guess a journey from it again");
+                        if again.clicked() {
+                            brought_back = Some(index);
+                        }
+                    });
+                });
+            }
+        });
+    brought_back
 }
 
 /// How many photos the journeys were guessed from, or are being guessed from.

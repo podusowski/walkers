@@ -1,4 +1,5 @@
 mod app;
+mod ask;
 mod basemaps;
 mod browser;
 mod guesses;

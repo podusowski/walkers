@@ -463,6 +463,18 @@ impl Wanderers {
         }
     }
 
+    /// The time which was no journey, by its place among the journal's, is forgotten, so that
+    /// journeys are guessed from its photos again.
+    fn bring_back(&mut self, index: usize) {
+        let Ok(journal) = &mut self.journal else {
+            return;
+        };
+        if index < journal.not_journeys.len() {
+            journal.not_journeys.remove(index);
+            self.save();
+        }
+    }
+
     /// When the guess open as a journey was, if one is.
     fn opened_guess(&self) -> Option<[DateTime; 2]> {
         self.postcard.as_ref()?.guessed_span()
@@ -563,6 +575,9 @@ impl eframe::App for Wanderers {
             .and_then(|index| self.guesses.get(index))
         {
             self.not_a_journey(guess.span());
+        }
+        if let Some(index) = picked.bring_back {
+            self.bring_back(index);
         }
         self.hovered = picked.hovered;
 
@@ -1127,6 +1142,24 @@ mod tests {
         assert_eq!(saved.not_journeys, vec![guess().span()]);
         assert!(saved.journeys.is_empty());
         assert!(fixture.wanderers.guesses.is_empty());
+    }
+
+    #[test]
+    fn a_guess_which_was_no_journey_can_be_brought_back() {
+        let mut fixture = Fixture::new("bring-back", &[]);
+        fixture.wanderers.guesses = vec![guess()];
+        fixture.wanderers.not_a_journey(guess().span());
+        fixture.wanderers.guessed_from = Some(16);
+
+        fixture.wanderers.bring_back(0);
+
+        assert!(
+            Journal::load(&fixture.path)
+                .unwrap()
+                .not_journeys
+                .is_empty()
+        );
+        assert_eq!(fixture.wanderers.guessed_from, None);
     }
 
     #[test]
