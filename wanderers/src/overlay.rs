@@ -1,5 +1,5 @@
-//! The journal's places and the journeys guessed from the photos, as map data which every
-//! basemap's style draws over the map.
+//! The places of the journal's journeys, and the journeys guessed from the photos, as map data which
+//! every basemap's style draws over the map.
 
 use std::f32::consts::{FRAC_PI_2, TAU};
 
@@ -12,7 +12,7 @@ use walkers::{
 
 use crate::basemaps::Tone;
 use crate::guesses::Guess;
-use crate::journal::Place;
+use crate::journal::Journey;
 
 /// Name of the source, and of its only layer.
 const PLACES: &str = "places";
@@ -24,7 +24,7 @@ const HIGHLIGHTED_GUESS: &str = "journal_highlighted_guess";
 const PENDING: &str = "journal_pending";
 const HIGHLIGHTED: &str = "journal_highlighted";
 
-/// The places, the guesses, and the new place being added, as features.
+/// The places of the journeys, those of the new journey being added, and the guesses, as features.
 /// Clones share them.
 #[derive(Clone)]
 pub struct Overlay {
@@ -42,14 +42,14 @@ impl Default for Overlay {
 }
 
 impl Overlay {
-    /// Draw `places` and `guesses` from now on, and the new place being added at `pending`. The
-    /// `highlighted` ones stand out.
-    /// Returns whether that is not what was drawn already.
+    /// Draw the places of `journeys`, those of the new journey being added, `pending`, and
+    /// `guesses` from now on. The `highlighted` ones stand out, and so do all the places of a
+    /// highlighted journey. Returns whether that is not what was drawn already.
     pub fn set(
         &self,
-        places: &[Place],
+        journeys: &[&Journey],
+        pending: Option<&Journey>,
         guesses: &[Guess],
-        pending: Option<Position>,
         highlighted: &[Marker],
     ) -> bool {
         let guesses = guesses.iter().enumerate().map(|(index, guess)| {
@@ -62,21 +62,26 @@ impl Overlay {
             }
             feature
         });
-        let features = places
-            .iter()
-            .map(|place| {
+        let places = journeys.iter().flat_map(|journey| {
+            let whole = highlighted.contains(&Marker::Journey(journey.id));
+            journey.places.iter().map(move |place| {
                 let feature = Feature::new(place.position)
                     .with_property("id", place.id.to_string())
-                    .with_property("name", place.name.as_str());
-                if highlighted.contains(&Marker::Place(place.id)) {
+                    .with_property("name", journey.name_of(place));
+                if whole || highlighted.contains(&Marker::Place(place.id)) {
                     feature.with_property("highlighted", true)
                 } else {
                     feature
                 }
             })
-            .chain(guesses)
-            .chain(pending.map(|position| Feature::new(position).with_property("pending", true)))
-            .collect();
+        });
+        let pending = pending.into_iter().flat_map(|journey| {
+            journey
+                .places
+                .iter()
+                .map(|place| Feature::new(place.position).with_property("pending", true))
+        });
+        let features = places.chain(guesses).chain(pending).collect();
         let layers = vec![FeatureLayer::new(PLACES, features)];
 
         // Set only when it changed, as new data has the basemaps index it again.
@@ -105,9 +110,12 @@ impl Overlay {
     }
 }
 
-/// What is drawn on the map, and can be clicked.
+/// What can be picked, on the map or in the panel.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Marker {
+    /// A journey of the journal, by its id.
+    Journey(Uuid),
+
     /// A place of the journal, by its id.
     Place(Uuid),
 
@@ -115,8 +123,8 @@ pub enum Marker {
     Guess(usize),
 }
 
-/// The topmost marker which `basemap` draws at `position`, with the map at `zoom`. The place being
-/// added has none.
+/// The topmost place or guess which `basemap` draws at `position`, with the map at `zoom`. The
+/// places of the journey being added are not.
 pub fn at(basemap: &mut StyledSources, position: Position, zoom: f64) -> Option<Marker> {
     basemap
         .features_at(position, zoom)
@@ -427,6 +435,22 @@ mod tests {
     use walkers::{Value, lon_lat};
 
     use super::*;
+    use crate::journal::Place;
+
+    /// A journey called `name`, with a place of no name of its own at `position`.
+    fn journey(name: &str, position: Position) -> Journey {
+        let mut journey = Journey::new(name);
+        journey.places.push(Place::new(position));
+        journey
+    }
+
+    fn rynek() -> Journey {
+        journey("Rynek", lon_lat(17.0321, 51.1101))
+    }
+
+    fn sniezka() -> Journey {
+        journey("Śnieżka", lon_lat(15.7400, 50.7360))
+    }
 
     /// The features drawn, as their properties.
     fn shown(overlay: &Overlay) -> Vec<Vec<(String, Value)>> {
@@ -447,28 +471,42 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    fn a_place_is_shown_with_its_id_and_name() {
-        let overlay = Overlay::default();
-        let rynek = Place::new(lon_lat(17.0321, 51.1101), "Rynek");
+    fn highlighted(shown: &[(String, Value)]) -> bool {
+        shown.contains(&("highlighted".to_owned(), Value::from(true)))
+    }
 
-        overlay.set(std::slice::from_ref(&rynek), &[], None, &[]);
+    #[test]
+    fn a_place_is_shown_with_its_id_and_the_journeys_name() {
+        let overlay = Overlay::default();
+        let rynek = rynek();
+
+        overlay.set(&[&rynek], None, &[], &[]);
 
         assert_eq!(
             shown(&overlay),
             [[
-                ("id".to_owned(), Value::from(rynek.id.to_string())),
+                ("id".to_owned(), Value::from(rynek.places[0].id.to_string())),
                 ("name".to_owned(), Value::from("Rynek")),
             ]]
         );
     }
 
     #[test]
-    fn the_place_being_added_is_shown_after_the_others() {
+    fn a_place_with_a_name_of_its_own_is_shown_with_it() {
         let overlay = Overlay::default();
-        let rynek = Place::new(lon_lat(17.0321, 51.1101), "Rynek");
+        let mut tatry = journey("Tatry", lon_lat(20.07, 49.20));
+        tatry.places[0].name = "Morskie Oko".to_owned();
 
-        overlay.set(&[rynek], &[], Some(lon_lat(17.0, 51.0)), &[]);
+        overlay.set(&[&tatry], None, &[], &[]);
+
+        assert!(shown(&overlay)[0].contains(&("name".to_owned(), Value::from("Morskie Oko"))));
+    }
+
+    #[test]
+    fn the_journey_being_added_is_shown_after_the_others() {
+        let overlay = Overlay::default();
+
+        overlay.set(&[&rynek()], Some(&sniezka()), &[], &[]);
 
         let shown = shown(&overlay);
         assert_eq!(shown.len(), 2);
@@ -478,35 +516,44 @@ mod tests {
     #[test]
     fn a_highlighted_place_is_marked_so() {
         let overlay = Overlay::default();
-        let rynek = Place::new(lon_lat(17.0321, 51.1101), "Rynek");
-        let sniezka = Place::new(lon_lat(15.7400, 50.7360), "Śnieżka");
+        let (rynek, sniezka) = (rynek(), sniezka());
 
         overlay.set(
-            &[rynek.clone(), sniezka],
-            &[],
+            &[&rynek, &sniezka],
             None,
-            &[Marker::Place(rynek.id)],
+            &[],
+            &[Marker::Place(rynek.places[0].id)],
         );
 
         let shown = shown(&overlay);
-        assert!(shown[0].contains(&("highlighted".to_owned(), Value::from(true))));
-        assert!(!shown[1].iter().any(|(key, _)| key == "highlighted"));
+        assert!(highlighted(&shown[0]));
+        assert!(!highlighted(&shown[1]));
+    }
+
+    #[test]
+    fn all_the_places_of_a_highlighted_journey_are_marked_so() {
+        let overlay = Overlay::default();
+        let mut tatry = journey("Tatry", lon_lat(20.07, 49.20));
+        tatry.places.push(Place::new(lon_lat(19.95, 49.30)));
+
+        overlay.set(&[&rynek(), &tatry], None, &[], &[Marker::Journey(tatry.id)]);
+
+        let shown = shown(&overlay);
+        assert!(!highlighted(&shown[0]));
+        assert!(highlighted(&shown[1]));
+        assert!(highlighted(&shown[2]));
     }
 
     #[test]
     fn a_highlighted_place_is_found_too() {
         let overlay = Overlay::default();
-        let rynek = Place::new(lon_lat(17.0321, 51.1101), "Rynek");
-        overlay.set(
-            std::slice::from_ref(&rynek),
-            &[],
-            None,
-            &[Marker::Place(rynek.id)],
-        );
+        let rynek = rynek();
+        let place = rynek.places[0].id;
+        overlay.set(&[&rynek], None, &[], &[Marker::Place(place)]);
 
         assert_eq!(
-            at(&mut drawn(&overlay), rynek.position, 16.0),
-            Some(Marker::Place(rynek.id))
+            at(&mut drawn(&overlay), rynek.places[0].position, 16.0),
+            Some(Marker::Place(place))
         );
     }
 
@@ -537,21 +584,21 @@ mod tests {
     #[test]
     fn a_place_is_found_where_it_is_drawn() {
         let overlay = Overlay::default();
-        let rynek = Place::new(lon_lat(17.0321, 51.1101), "Rynek");
-        overlay.set(std::slice::from_ref(&rynek), &[], None, &[]);
+        let rynek = rynek();
+        overlay.set(&[&rynek], None, &[], &[]);
 
         assert_eq!(
-            at(&mut drawn(&overlay), rynek.position, 16.0),
-            Some(Marker::Place(rynek.id))
+            at(&mut drawn(&overlay), rynek.places[0].position, 16.0),
+            Some(Marker::Place(rynek.places[0].id))
         );
         assert_eq!(at(&mut drawn(&overlay), lon_lat(17.0, 51.0), 16.0), None);
     }
 
     /// It is not in the journal yet, so there is nothing to open.
     #[test]
-    fn the_place_being_added_is_not_found() {
+    fn the_journey_being_added_is_not_found() {
         let overlay = Overlay::default();
-        overlay.set(&[], &[], Some(lon_lat(17.0321, 51.1101)), &[]);
+        overlay.set(&[], Some(&rynek()), &[], &[]);
 
         assert_eq!(
             at(&mut drawn(&overlay), lon_lat(17.0321, 51.1101), 16.0),
@@ -572,9 +619,8 @@ mod tests {
     #[test]
     fn a_guess_is_shown_with_its_name_after_the_places() {
         let overlay = Overlay::default();
-        let rynek = Place::new(lon_lat(17.0321, 51.1101), "Rynek");
 
-        overlay.set(&[rynek], &[tatry()], None, &[]);
+        overlay.set(&[&rynek()], None, &[tatry()], &[]);
 
         let shown = shown(&overlay);
         assert_eq!(shown.len(), 2);
@@ -590,8 +636,7 @@ mod tests {
     #[test]
     fn a_guess_is_found_by_its_place_among_the_guesses() {
         let overlay = Overlay::default();
-        let rynek = Place::new(lon_lat(17.0321, 51.1101), "Rynek");
-        overlay.set(&[rynek], &[tatry()], None, &[]);
+        overlay.set(&[&rynek()], None, &[tatry()], &[]);
 
         assert_eq!(
             at(&mut drawn(&overlay), tatry().position, 16.0),
@@ -603,25 +648,20 @@ mod tests {
     fn a_highlighted_guess_is_marked_so() {
         let overlay = Overlay::default();
 
-        overlay.set(&[], &[tatry(), tatry()], None, &[Marker::Guess(1)]);
+        overlay.set(&[], None, &[tatry(), tatry()], &[Marker::Guess(1)]);
 
         let shown = shown(&overlay);
-        assert!(!shown[0].iter().any(|(key, _)| key == "highlighted"));
-        assert!(shown[1].contains(&("highlighted".to_owned(), Value::from(true))));
+        assert!(!highlighted(&shown[0]));
+        assert!(highlighted(&shown[1]));
     }
 
     #[test]
     fn only_what_differs_from_what_is_drawn_is_a_change() {
         let overlay = Overlay::default();
-        let rynek = Place::new(lon_lat(17.0321, 51.1101), "Rynek");
+        let rynek = rynek();
 
-        assert!(overlay.set(std::slice::from_ref(&rynek), &[], None, &[]));
-        assert!(!overlay.set(std::slice::from_ref(&rynek), &[], None, &[]));
-        assert!(overlay.set(
-            std::slice::from_ref(&rynek),
-            &[],
-            None,
-            &[Marker::Place(rynek.id)]
-        ));
+        assert!(overlay.set(&[&rynek], None, &[], &[]));
+        assert!(!overlay.set(&[&rynek], None, &[], &[]));
+        assert!(overlay.set(&[&rynek], None, &[], &[Marker::Journey(rynek.id)]));
     }
 }

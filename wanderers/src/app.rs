@@ -11,7 +11,7 @@ use walkers::{Map, MapMemory, Position, lon_lat, sources};
 use crate::{
     basemaps::{Basemaps, basemaps},
     guesses::{self, Guess},
-    journal::{self, Journal, Place},
+    journal::{self, Journal, Journey},
     overlay::{self, Marker, Overlay},
     panel::{self, Picked},
     postcard::{self, Kind, Outcome, Postcard},
@@ -27,23 +27,28 @@ fn start() -> Position {
 /// How wide the panel starts.
 const PANEL_WIDTH: f32 = 340.;
 
-/// How far the map zooms in, at least, to show a place picked in the panel.
+/// How far the map zooms in, at least, to show what is picked in the panel.
 const PLACE_ZOOM: f64 = 14.;
 
-/// Color of the pin showing where a new place, or home, goes.
+/// Color of the pin showing where a new journey, a place, or home goes.
 const PIN: Color32 = Color32::from_rgb(0xe0, 0x6c, 0x00);
 
 /// What the pin in the middle of the map is for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Pin {
+    /// A new journey, starting with a place there.
+    Journey,
+
+    /// Another place of the open journey.
     Place,
+
     Home,
 }
 
 /// What is picked in the panel or on the map.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Selected {
-    Place(Uuid),
+    Journey(Uuid),
 
     /// A journey guessed from the photos, by when its first and its last photo were taken.
     Guess([DateTime; 2]),
@@ -57,20 +62,23 @@ pub struct Wanderers {
 
     map_memory: MapMemory,
     journal: Result<Journal, journal::Error>,
+
+    /// The open journey. Hidden while a pin is put down for another of its places.
     postcard: Option<Postcard>,
 
-    /// A pin in the middle of the map shows where a new place, or home, goes.
+    /// A pin in the middle of the map shows where a new journey, a place, or home goes.
     pin: Option<Pin>,
 
     selected: Option<Selected>,
 
-    /// The place under the pointer in the panel.
+    /// The journey under the pointer in the panel.
     hovered: Option<Uuid>,
 
     /// The panel is yet to scroll to what is selected, as it was picked on the map.
     scroll_to_selected: bool,
 
-    /// The journal's places and the new one, as every basemap draws them over itself.
+    /// The places of the journal's journeys, of the new one, and of the guesses, as every basemap
+    /// draws them over itself.
     overlay: Overlay,
 
     thumbnails: Thumbnails,
@@ -128,16 +136,16 @@ impl Wanderers {
             .unwrap_or_else(start)
     }
 
-    fn journal_places(&self) -> &[Place] {
+    fn journeys(&self) -> &[Journey] {
         self.journal
             .as_ref()
-            .map_or(&[][..], |journal| &journal.places)
+            .map_or(&[][..], |journal| &journal.journeys)
     }
 
-    /// The selected place, if a place is selected.
-    fn selected_place(&self) -> Option<Uuid> {
+    /// The selected journey, if a journey of the journal is selected.
+    fn selected_journey(&self) -> Option<Uuid> {
         match self.selected? {
-            Selected::Place(id) => Some(id),
+            Selected::Journey(id) => Some(id),
             Selected::Guess(_) => None,
         }
     }
@@ -145,48 +153,63 @@ impl Wanderers {
     /// The selected guess, by its place among the guesses, if a guess is selected.
     fn selected_guess(&self) -> Option<usize> {
         match self.selected? {
-            Selected::Place(_) => None,
+            Selected::Journey(_) => None,
             Selected::Guess(span) => self.guesses.iter().position(|guess| guess.span() == span),
         }
     }
 
-    /// Hand the journal's places, the guesses, the new place and what is highlighted
-    /// over to be drawn. Returns whether that changed what is drawn.
+    /// Hand the places of the journeys, as the open one is being changed, those of a new one, the
+    /// guesses and what is highlighted over to be drawn. Returns whether that changed what is
+    /// drawn.
     fn update_overlay(&self) -> bool {
-        // A guessed place is drawn as its guess.
+        let open = self
+            .postcard
+            .as_ref()
+            .filter(|postcard| matches!(postcard.kind, Kind::InJournal))
+            .map(|postcard| &postcard.journey);
+        let journeys: Vec<&Journey> = self
+            .journeys()
+            .iter()
+            .map(|journey| match open {
+                Some(open) if open.id == journey.id => open,
+                _ => journey,
+            })
+            .collect();
+        // A guessed journey is drawn as its guess.
         let pending = self
             .postcard
             .as_ref()
             .filter(|postcard| matches!(postcard.kind, Kind::New))
-            .map(|postcard| postcard.place.position);
+            .map(|postcard| &postcard.journey);
         let highlighted: Vec<Marker> = [
-            self.selected_place().map(Marker::Place),
+            self.selected_journey().map(Marker::Journey),
             self.selected_guess().map(Marker::Guess),
-            self.hovered.map(Marker::Place),
+            self.hovered.map(Marker::Journey),
         ]
         .into_iter()
         .flatten()
         .collect();
         self.overlay
-            .set(self.journal_places(), &self.guesses, pending, &highlighted)
+            .set(&journeys, pending, &self.guesses, &highlighted)
     }
 
     /// Picked in the panel: it is selected, and the map moves to it. Picked again, or by one of
     /// its photos, it opens, showing that photo.
     fn picked(&mut self, marker: Marker, photo: Option<usize>) {
         let (selected, position) = match marker {
-            Marker::Place(id) => {
-                let places = self.journal_places();
-                let Some(place) = places.iter().find(|place| place.id == id) else {
+            Marker::Journey(id) => {
+                let Some(journey) = self.journeys().iter().find(|journey| journey.id == id) else {
                     return;
                 };
-                (Selected::Place(id), place.position)
+                let position = journey.places.first().map(|place| place.position);
+                (Selected::Journey(id), position)
             }
+            Marker::Place(_) => return,
             Marker::Guess(index) => {
                 let Some(guess) = self.guesses.get(index) else {
                     return;
                 };
-                (Selected::Guess(guess.span()), guess.position)
+                (Selected::Guess(guess.span()), Some(guess.position))
             }
         };
 
@@ -201,36 +224,64 @@ impl Wanderers {
             self.selected = Some(selected);
         }
 
+        if let Some(position) = position {
+            self.go_to(position);
+        }
+    }
+
+    /// The map moves to `position`, close enough to see what is around it.
+    fn go_to(&mut self, position: Position) {
         self.map_memory.center_at(position);
         let _ = self
             .map_memory
             .set_zoom(self.map_memory.zoom().max(PLACE_ZOOM));
     }
 
-    /// The place or the guess opens.
+    /// The journey, the journey at the place, or the guess opens.
     fn open_marker(&mut self, marker: Marker) {
         match marker {
-            Marker::Place(id) => self.open(id),
+            Marker::Journey(id) => self.open(id),
+            Marker::Place(id) => self.open_at(id),
             Marker::Guess(index) => self.open_guess(index),
         }
     }
 
-    /// The place with `id` is selected and opens, unless it is open already. The place open before
-    /// keeps its changes. The pin goes away.
+    /// The journey with `id` is selected and opens, unless it is open already. The journey open
+    /// before keeps its changes. The pin goes away.
     fn open(&mut self, id: Uuid) {
         self.pin = None;
-        self.selected = Some(Selected::Place(id));
+        self.selected = Some(Selected::Journey(id));
         if self
             .postcard
             .as_ref()
-            .is_some_and(|postcard| postcard.place.id == id)
+            .is_some_and(|postcard| postcard.journey.id == id)
         {
             return;
         }
 
         self.close();
-        if let Some(place) = self.journal_places().iter().find(|place| place.id == id) {
-            self.postcard = Some(Postcard::of(place));
+        if let Some(journey) = self.journeys().iter().find(|journey| journey.id == id) {
+            self.postcard = Some(Postcard::of(journey));
+        }
+    }
+
+    /// The journey of the place with `id` opens, showing that place.
+    fn open_at(&mut self, place: Uuid) {
+        let open = self.postcard.as_ref().map(|postcard| &postcard.journey);
+        let journey = open
+            .filter(|journey| journey.places.iter().any(|found| found.id == place))
+            .map(|journey| journey.id)
+            .or_else(|| {
+                let journal = self.journal.as_ref().ok()?;
+                Some(journal.journey_of(place)?.id)
+            });
+        let Some(journey) = journey else {
+            return;
+        };
+
+        self.open(journey);
+        if let Some(postcard) = &mut self.postcard {
+            postcard.show_place(place);
         }
     }
 
@@ -243,15 +294,14 @@ impl Wanderers {
         self.guessed_from = None;
     }
 
-    /// Stop postcard, keeping the changes. A new place not worth adding is dropped.
+    /// Stop showing the journey, keeping the changes. A new journey not worth adding is dropped.
     fn close(&mut self) {
         self.keep();
         self.postcard = None;
     }
 
-    /// Write the open place to the journal, if it changed. A new place goes in once it is
-    /// worth adding, with its journey if it was guessed, and is not new from then on. Returns
-    /// whether the journal changed.
+    /// Write the open journey to the journal, if it changed. A new journey goes in once it is
+    /// worth adding, and is not new from then on. Returns whether the journal changed.
     fn keep(&mut self) -> bool {
         let (Some(postcard), Ok(journal)) = (&mut self.postcard, &mut self.journal) else {
             return false;
@@ -261,24 +311,22 @@ impl Wanderers {
             if !postcard.worth_adding() {
                 return false;
             }
-            if let Kind::Guessed(guessed) = std::mem::replace(&mut postcard.kind, Kind::InJournal) {
-                journal.journeys.push(guessed.journey);
-            }
-            self.selected = Some(Selected::Place(postcard.place.id));
+            postcard.kind = Kind::InJournal;
+            self.selected = Some(Selected::Journey(postcard.journey.id));
             self.scroll_to_selected = true;
-            journal.places.push(postcard.place.clone());
+            journal.journeys.push(postcard.journey.clone());
         } else {
-            let Some(place) = journal
-                .places
+            let Some(journey) = journal
+                .journeys
                 .iter_mut()
-                .find(|place| place.id == postcard.place.id)
+                .find(|journey| journey.id == postcard.journey.id)
             else {
                 return false;
             };
-            if *place == postcard.place {
+            if *journey == postcard.journey {
                 return false;
             }
-            *place = postcard.place.clone();
+            *journey = postcard.journey.clone();
         }
 
         self.save();
@@ -295,14 +343,17 @@ impl Wanderers {
         self.clicked_on(marker);
     }
 
-    /// A click on one of the journal's places, or on a guess, opens it. A click
-    /// beside them closes what is open, and selects nothing.
+    /// A click on a place of one of the journal's journeys opens the journey at it, and one on a
+    /// guess opens the guess. A click beside them closes what is open, and selects nothing.
+    /// While the pin is out, a click beside them does nothing.
     fn clicked_on(&mut self, marker: Option<Marker>) {
         match marker {
             Some(marker) => {
                 self.open_marker(marker);
                 self.scroll_to_selected = true;
             }
+            // Ignored while the pin is out, which may be for another place of the open journey.
+            None if self.pin.is_some() => {}
             None => {
                 self.close();
                 self.selected = None;
@@ -310,21 +361,38 @@ impl Wanderers {
         }
     }
 
-    /// Show the pin, for the map to be moved under it. The open place is closed. The pin for home
-    /// starts on the home set before.
+    /// Show the pin, for the map to be moved under it. For a new journey or home, the open journey
+    /// is closed. For another place of the open journey, it is hidden meanwhile, and the map moves
+    /// to the place it shows. The pin for home starts on the home set before.
     fn start_pinning(&mut self, pin: Pin) {
-        self.close();
-        self.selected = None;
+        match pin {
+            Pin::Journey | Pin::Home => {
+                self.close();
+                self.selected = None;
+            }
+            Pin::Place => {
+                let shown = self.postcard.as_ref().and_then(Postcard::place);
+                if let Some(position) = shown.map(|place| place.position) {
+                    self.map_memory.center_at(position);
+                }
+            }
+        }
         self.pin = Some(pin);
         if pin == Pin::Home {
             self.map_memory.center_at(self.home());
         }
     }
 
-    /// The pin is put down at `position`: a new place opens there, or home moves there.
+    /// The pin is put down at `position`: a new journey opens with a place there, the open journey
+    /// gets a place there, or home moves there.
     fn pinned(&mut self, position: Position) {
         match self.pin.take() {
-            Some(Pin::Place) => self.postcard = Some(Postcard::new(position)),
+            Some(Pin::Journey) => self.postcard = Some(Postcard::new(position)),
+            Some(Pin::Place) => {
+                if let Some(postcard) = &mut self.postcard {
+                    postcard.add_place(position);
+                }
+            }
             Some(Pin::Home) => {
                 let Ok(journal) = &mut self.journal else {
                     return;
@@ -336,9 +404,8 @@ impl Wanderers {
         }
     }
 
-    /// The guess, by its place among them, is selected and opens as a place
-    /// which is not in the journal until it is changed or added, unless it is open already. The
-    /// pin goes away.
+    /// The guess, by its place among them, is selected and opens as a journey which is not in the
+    /// journal until it is changed or added, unless it is open already. The pin goes away.
     fn open_guess(&mut self, index: usize) {
         let Some(guess) = self.guesses.get(index) else {
             return;
@@ -355,8 +422,8 @@ impl Wanderers {
         self.postcard = Some(postcard);
     }
 
-    /// The guess, by its place among them, goes into the journal as a journey with
-    /// a place on it, which is selected. The map moves to it.
+    /// The guess, by its place among them, goes into the journal as a journey, which is selected.
+    /// The map moves to it.
     fn add_guess(&mut self, index: usize) {
         if index >= self.guesses.len() {
             return;
@@ -367,21 +434,19 @@ impl Wanderers {
         };
 
         // Taken out now, not when the journeys are guessed again, which may be a second later.
-        let (journey, place) = self.guesses.remove(index).journey();
-        self.selected = Some(Selected::Place(place.id));
+        let journey = self.guesses.remove(index).journey();
+        self.selected = Some(Selected::Journey(journey.id));
         self.scroll_to_selected = true;
-        self.map_memory.center_at(place.position);
-        let _ = self
-            .map_memory
-            .set_zoom(self.map_memory.zoom().max(PLACE_ZOOM));
-
+        let position = journey.places.first().map(|place| place.position);
         journal.journeys.push(journey);
-        journal.places.push(place);
         self.save();
+        if let Some(position) = position {
+            self.go_to(position);
+        }
     }
 
-    /// The guess which took `span` was no journey. The journal keeps its time, so
-    /// that it is not told of again. It closes, if it is open.
+    /// The guess which took `span` was no journey. The journal keeps its time, so that it is not
+    /// guessed again. It closes, if it is open.
     fn not_a_journey(&mut self, span: [DateTime; 2]) {
         let Ok(journal) = &mut self.journal else {
             return;
@@ -398,7 +463,7 @@ impl Wanderers {
         }
     }
 
-    /// When the guess open as a place was, if one is.
+    /// When the guess open as a journey was, if one is.
     fn opened_guess(&self) -> Option<[DateTime; 2]> {
         self.postcard.as_ref()?.guessed_span()
     }
@@ -421,8 +486,8 @@ impl Wanderers {
         }
     }
 
-    /// What became of the open place. Changes are kept as they are made, but a name only
-    /// once it is typed.
+    /// What became of the open journey. Changes are kept as they are made, but a name only once
+    /// it is typed.
     fn edited(&mut self, outcome: Outcome) {
         match outcome {
             Outcome::StillOpen => {
@@ -439,7 +504,9 @@ impl Wanderers {
                 if matches!(postcard.kind, Kind::InJournal)
                     && let Ok(journal) = &mut self.journal
                 {
-                    journal.places.retain(|place| place.id != postcard.place.id);
+                    journal
+                        .journeys
+                        .retain(|journey| journey.id != postcard.journey.id);
                     self.save();
                 }
             }
@@ -448,6 +515,7 @@ impl Wanderers {
                     self.not_a_journey(span);
                 }
             }
+            Outcome::AddPlace => self.start_pinning(Pin::Place),
         }
     }
 }
@@ -466,7 +534,7 @@ impl eframe::App for Wanderers {
                 Ok(journal) => panel::show(
                     ui,
                     journal,
-                    self.selected_place(),
+                    self.selected_journey(),
                     self.scroll_to_selected,
                     self.pin.is_some(),
                     photos,
@@ -482,7 +550,7 @@ impl eframe::App for Wanderers {
             self.picked(marker, picked.photo);
         }
         if picked.add {
-            self.start_pinning(Pin::Place);
+            self.start_pinning(Pin::Journey);
         }
         if picked.set_home {
             self.start_pinning(Pin::Home);
@@ -541,7 +609,7 @@ impl eframe::App for Wanderers {
             self.clicked(position);
         }
 
-        if let (Some(postcard), Ok(journal)) = (&mut self.postcard, &self.journal) {
+        if let (Some(postcard), Ok(journal), None) = (&mut self.postcard, &self.journal, self.pin) {
             let outcome = postcard::show(ui.ctx(), map_rect, postcard, journal, &self.thumbnails);
             self.edited(outcome);
         }
@@ -585,7 +653,8 @@ fn pin(painter: &Painter, tip: Pos2) {
 fn put_pin(ui: &Ui, map: Rect, pin: Pin) -> Option<bool> {
     let mut answer = None;
     let (text, put) = match pin {
-        Pin::Place => ("Move the map to put the pin on the place", "Add here"),
+        Pin::Journey => ("Move the map to put the pin where it started", "Add here"),
+        Pin::Place => ("Move the map to put the pin on the next place", "Add here"),
         Pin::Home => ("Move the map to put the pin on your home", "Set home here"),
     };
 
@@ -789,15 +858,16 @@ fn acknowledge(ui: &Ui, map: Rect, attributions: Vec<sources::Attribution>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::journal::Place;
 
-    /// The app, with a journal of `places` which saves to a file of its own.
+    /// The app, with a journal of `journeys` which saves to a file of its own.
     struct Fixture {
         wanderers: Wanderers,
         path: PathBuf,
     }
 
     impl Fixture {
-        fn new(name: &str, places: &[&Place]) -> Self {
+        fn new(name: &str, journeys: &[&Journey]) -> Self {
             let path = std::env::temp_dir().join(format!(
                 "wanderers-app-{}-{name}.geojson",
                 std::process::id()
@@ -805,28 +875,28 @@ mod tests {
             let mut wanderers = Wanderers::new(egui::Context::default(), path.clone());
             wanderers.journal = Ok(Journal {
                 path: path.clone(),
-                places: places.iter().map(|&place| place.clone()).collect(),
+                journeys: journeys.iter().map(|&journey| journey.clone()).collect(),
                 ..Default::default()
             });
             Self { wanderers, path }
         }
 
-        /// As read back from the file.
+        /// Names of the journeys, as read back from the file.
         fn saved(&self) -> Vec<String> {
             Journal::load(&self.path)
                 .unwrap()
-                .places
+                .journeys
                 .into_iter()
-                .map(|place| place.name)
+                .map(|journey| journey.name)
                 .collect()
         }
 
         fn rename(&mut self, name: &str) {
-            self.wanderers.postcard.as_mut().unwrap().place.name = name.to_owned();
+            self.wanderers.postcard.as_mut().unwrap().journey.name = name.to_owned();
         }
 
         fn edited_name(&self) -> Option<&str> {
-            Some(&self.wanderers.postcard.as_ref()?.place.name)
+            Some(&self.wanderers.postcard.as_ref()?.journey.name)
         }
     }
 
@@ -836,16 +906,23 @@ mod tests {
         }
     }
 
-    fn rynek() -> Place {
-        Place::new(lon_lat(17.0321, 51.1101), "Rynek")
+    /// A journey called `name`, with one place at `position`.
+    fn journey(name: &str, position: Position) -> Journey {
+        let mut journey = Journey::new(name);
+        journey.places.push(Place::new(position));
+        journey
     }
 
-    fn sniezka() -> Place {
-        Place::new(lon_lat(15.7400, 50.7360), "Śnieżka")
+    fn rynek() -> Journey {
+        journey("Rynek", lon_lat(17.0321, 51.1101))
+    }
+
+    fn sniezka() -> Journey {
+        journey("Śnieżka", lon_lat(15.7400, 50.7360))
     }
 
     #[test]
-    fn opening_another_place_saves_the_changes_to_the_open_one() {
+    fn opening_another_journey_saves_the_changes_to_the_open_one() {
         let (rynek, sniezka) = (rynek(), sniezka());
         let mut fixture = Fixture::new("switch", &[&rynek, &sniezka]);
 
@@ -857,12 +934,12 @@ mod tests {
         assert_eq!(fixture.edited_name(), Some("Śnieżka"));
         assert_eq!(
             fixture.wanderers.selected,
-            Some(Selected::Place(sniezka.id))
+            Some(Selected::Journey(sniezka.id))
         );
     }
 
     #[test]
-    fn opening_a_place_without_changes_to_the_open_one_saves_nothing() {
+    fn opening_a_journey_without_changes_to_the_open_one_saves_nothing() {
         let (rynek, sniezka) = (rynek(), sniezka());
         let mut fixture = Fixture::new("unchanged", &[&rynek, &sniezka]);
 
@@ -873,7 +950,7 @@ mod tests {
     }
 
     #[test]
-    fn opening_the_open_place_again_keeps_its_changes() {
+    fn opening_the_open_journey_again_keeps_its_changes() {
         let rynek = rynek();
         let mut fixture = Fixture::new("again", &[&rynek]);
 
@@ -886,7 +963,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_place_without_a_name_or_photos_is_dropped_when_another_opens() {
+    fn a_new_journey_without_a_name_or_photos_is_dropped_when_another_opens() {
         let rynek = rynek();
         let mut fixture = Fixture::new("new", &[&rynek]);
         fixture.wanderers.postcard = Some(Postcard::new(lon_lat(17.0, 51.0)));
@@ -898,7 +975,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_place_is_kept_once_it_has_a_name_and_is_no_longer_new() {
+    fn a_new_journey_is_kept_once_it_has_a_name_and_is_no_longer_new() {
         let mut fixture = Fixture::new("kept", &[]);
         fixture.wanderers.postcard = Some(Postcard::new(lon_lat(17.0, 51.0)));
 
@@ -911,12 +988,12 @@ mod tests {
         assert!(matches!(postcard.kind, Kind::InJournal));
         assert_eq!(
             fixture.wanderers.selected,
-            Some(Selected::Place(postcard.place.id))
+            Some(Selected::Journey(postcard.journey.id))
         );
     }
 
     #[test]
-    fn closing_keeps_the_changes_and_the_place_selected() {
+    fn closing_keeps_the_changes_and_the_journey_selected() {
         let rynek = rynek();
         let mut fixture = Fixture::new("close", &[&rynek]);
 
@@ -926,11 +1003,14 @@ mod tests {
 
         assert_eq!(fixture.saved(), ["Rynek Główny"]);
         assert!(fixture.wanderers.postcard.is_none());
-        assert_eq!(fixture.wanderers.selected, Some(Selected::Place(rynek.id)));
+        assert_eq!(
+            fixture.wanderers.selected,
+            Some(Selected::Journey(rynek.id))
+        );
     }
 
     #[test]
-    fn removing_takes_the_place_out_and_selects_nothing() {
+    fn removing_takes_the_journey_out_and_selects_nothing() {
         let (rynek, sniezka) = (rynek(), sniezka());
         let mut fixture = Fixture::new("remove", &[&rynek, &sniezka]);
 
@@ -942,41 +1022,44 @@ mod tests {
     }
 
     #[test]
-    fn starting_to_add_closes_the_open_place_and_keeps_its_changes() {
+    fn starting_to_add_closes_the_open_journey_and_keeps_its_changes() {
         let rynek = rynek();
         let mut fixture = Fixture::new("start-adding", &[&rynek]);
 
         fixture.wanderers.open(rynek.id);
         fixture.rename("Rynek Główny");
-        fixture.wanderers.start_pinning(Pin::Place);
+        fixture.wanderers.start_pinning(Pin::Journey);
 
-        assert_eq!(fixture.wanderers.pin, Some(Pin::Place));
+        assert_eq!(fixture.wanderers.pin, Some(Pin::Journey));
         assert_eq!(fixture.saved(), ["Rynek Główny"]);
         assert!(fixture.wanderers.postcard.is_none());
         assert_eq!(fixture.wanderers.selected, None);
     }
 
     #[test]
-    fn adding_opens_a_new_place_where_the_pin_is() {
+    fn adding_opens_a_new_journey_with_a_place_where_the_pin_is() {
         let mut fixture = Fixture::new("add-at", &[]);
         let position = lon_lat(17.0, 51.0);
 
-        fixture.wanderers.start_pinning(Pin::Place);
+        fixture.wanderers.start_pinning(Pin::Journey);
         fixture.wanderers.pinned(position);
 
         assert_eq!(fixture.wanderers.pin, None);
         let postcard = fixture.wanderers.postcard.as_ref().unwrap();
         assert!(matches!(postcard.kind, Kind::New));
-        assert_eq!(postcard.place.position, position);
+        let [place] = postcard.journey.places.as_slice() else {
+            panic!("one place expected");
+        };
+        assert_eq!(place.position, position);
         assert!(!fixture.path.exists());
     }
 
     #[test]
-    fn opening_a_place_takes_the_pin_away() {
+    fn opening_a_journey_takes_the_pin_away() {
         let rynek = rynek();
         let mut fixture = Fixture::new("stop-adding", &[&rynek]);
 
-        fixture.wanderers.start_pinning(Pin::Place);
+        fixture.wanderers.start_pinning(Pin::Journey);
         fixture.wanderers.open(rynek.id);
 
         assert_eq!(fixture.wanderers.pin, None);
@@ -1008,23 +1091,27 @@ mod tests {
     }
 
     #[test]
-    fn adding_a_guess_saves_it_as_a_journey_with_a_place_and_selects_the_place() {
+    fn adding_a_guess_saves_it_as_a_journey_with_a_place_and_selects_the_journey() {
         let rynek = rynek();
         let mut fixture = Fixture::new("add-guess", &[&rynek]);
         fixture.wanderers.guesses = vec![guess()];
 
         fixture.wanderers.add_guess(0);
 
+        assert_eq!(fixture.saved(), ["Rynek", "Tatry"]);
         let saved = Journal::load(&fixture.path).unwrap();
-        let place = saved.places.last().unwrap();
-        assert_eq!(place.name, "Tatry");
+        let journey = saved.journeys.last().unwrap();
+        let [place] = journey.places.as_slice() else {
+            panic!("one place expected");
+        };
+        assert_eq!(journey.name_of(place), "Tatry");
         assert_eq!(place.date, Some(jiff::civil::date(2025, 7, 12)));
         assert_eq!(place.photos, guess().photos);
         assert_eq!(place.position, guess().position);
-        assert_eq!(saved.journeys.len(), 1);
-        assert_eq!(saved.journeys[0].name, "Tatry");
-        assert_eq!(place.journey, Some(saved.journeys[0].id));
-        assert_eq!(fixture.wanderers.selected, Some(Selected::Place(place.id)));
+        assert_eq!(
+            fixture.wanderers.selected,
+            Some(Selected::Journey(journey.id))
+        );
         assert!(fixture.wanderers.postcard.is_none());
         assert!(fixture.wanderers.guesses.is_empty());
     }
@@ -1038,7 +1125,7 @@ mod tests {
 
         let saved = Journal::load(&fixture.path).unwrap();
         assert_eq!(saved.not_journeys, vec![guess().span()]);
-        assert!(saved.places.is_empty());
+        assert!(saved.journeys.is_empty());
         assert!(fixture.wanderers.guesses.is_empty());
     }
 
@@ -1059,16 +1146,10 @@ mod tests {
         fixture.wanderers.edited(Outcome::StillOpen);
         assert_eq!(fixture.saved(), ["Morskie Oko"]);
         assert!(fixture.wanderers.opened_guess().is_none());
-
-        // The journey keeps the guessed name.
-        let saved = Journal::load(&fixture.path).unwrap();
-        assert_eq!(saved.journeys.len(), 1);
-        assert_eq!(saved.journeys[0].name, "Tatry");
-        assert_eq!(saved.places[0].journey, Some(saved.journeys[0].id));
     }
 
     #[test]
-    fn an_open_guess_added_as_it_is_is_saved_with_its_journey() {
+    fn an_open_guess_added_as_it_is_is_saved_with_its_place() {
         let mut fixture = Fixture::new("add-open-guess", &[]);
         fixture.wanderers.guesses = vec![guess()];
 
@@ -1076,10 +1157,9 @@ mod tests {
         fixture.wanderers.postcard.as_mut().unwrap().add();
         fixture.wanderers.edited(Outcome::StillOpen);
 
-        let saved = Journal::load(&fixture.path).unwrap();
         assert_eq!(fixture.saved(), ["Tatry"]);
-        assert_eq!(saved.journeys.len(), 1);
-        assert_eq!(saved.places[0].journey, Some(saved.journeys[0].id));
+        let saved = Journal::load(&fixture.path).unwrap();
+        assert_eq!(saved.journeys[0].places.len(), 1);
         assert!(matches!(
             fixture.wanderers.postcard.as_ref().unwrap().kind,
             Kind::InJournal
@@ -1109,46 +1189,49 @@ mod tests {
 
         let saved = Journal::load(&fixture.path).unwrap();
         assert_eq!(saved.not_journeys, vec![guess().span()]);
-        assert!(saved.places.is_empty());
+        assert!(saved.journeys.is_empty());
         assert!(fixture.wanderers.postcard.is_none());
         assert!(fixture.wanderers.guesses.is_empty());
     }
 
     #[test]
-    fn picking_a_place_selects_it_and_closes_the_open_one() {
+    fn picking_a_journey_selects_it_and_closes_the_open_one() {
         let (rynek, sniezka) = (rynek(), sniezka());
         let mut fixture = Fixture::new("pick", &[&rynek, &sniezka]);
         fixture.wanderers.open(rynek.id);
 
-        fixture.wanderers.picked(Marker::Place(sniezka.id), None);
+        fixture.wanderers.picked(Marker::Journey(sniezka.id), None);
 
         assert_eq!(
             fixture.wanderers.selected,
-            Some(Selected::Place(sniezka.id))
+            Some(Selected::Journey(sniezka.id))
         );
         assert!(fixture.wanderers.postcard.is_none());
     }
 
     #[test]
-    fn picking_the_selected_place_again_opens_it() {
+    fn picking_the_selected_journey_again_opens_it() {
         let rynek = rynek();
         let mut fixture = Fixture::new("pick-again", &[&rynek]);
 
-        fixture.wanderers.picked(Marker::Place(rynek.id), None);
-        fixture.wanderers.picked(Marker::Place(rynek.id), None);
+        fixture.wanderers.picked(Marker::Journey(rynek.id), None);
+        fixture.wanderers.picked(Marker::Journey(rynek.id), None);
 
         assert_eq!(fixture.edited_name(), Some("Rynek"));
     }
 
     #[test]
-    fn picking_a_photo_of_a_place_opens_it() {
+    fn picking_a_photo_of_a_journey_opens_it() {
         let rynek = rynek();
         let mut fixture = Fixture::new("pick-photo", &[&rynek]);
 
-        fixture.wanderers.picked(Marker::Place(rynek.id), Some(0));
+        fixture.wanderers.picked(Marker::Journey(rynek.id), Some(0));
 
         assert_eq!(fixture.edited_name(), Some("Rynek"));
-        assert_eq!(fixture.wanderers.selected, Some(Selected::Place(rynek.id)));
+        assert_eq!(
+            fixture.wanderers.selected,
+            Some(Selected::Journey(rynek.id))
+        );
     }
 
     #[test]
@@ -1166,7 +1249,7 @@ mod tests {
     }
 
     #[test]
-    fn a_click_beside_the_markers_closes_the_open_place_and_selects_nothing() {
+    fn a_click_beside_the_markers_closes_the_open_journey_and_selects_nothing() {
         let rynek = rynek();
         let mut fixture = Fixture::new("click-beside", &[&rynek]);
         fixture.wanderers.open(rynek.id);
@@ -1177,6 +1260,71 @@ mod tests {
         assert_eq!(fixture.wanderers.selected, None);
         assert!(fixture.wanderers.postcard.is_none());
         assert_eq!(fixture.saved(), ["Rynek Główny"]);
+    }
+
+    /// Lanzarote, with a place in Teguise and one at Playa Blanca.
+    fn lanzarote() -> Journey {
+        let mut journey = journey("Lanzarote", lon_lat(-13.5636, 29.0606));
+        journey.places.push(Place::new(lon_lat(-13.8295, 28.8628)));
+        journey
+    }
+
+    #[test]
+    fn a_click_on_a_place_opens_its_journey_at_it() {
+        let (rynek, lanzarote) = (rynek(), lanzarote());
+        let playa_blanca = lanzarote.places[1].id;
+        let mut fixture = Fixture::new("click-place", &[&rynek, &lanzarote]);
+
+        fixture
+            .wanderers
+            .clicked_on(Some(Marker::Place(playa_blanca)));
+
+        let postcard = fixture.wanderers.postcard.as_ref().unwrap();
+        assert_eq!(postcard.journey.id, lanzarote.id);
+        assert_eq!(postcard.place().map(|place| place.id), Some(playa_blanca));
+        assert_eq!(
+            fixture.wanderers.selected,
+            Some(Selected::Journey(lanzarote.id))
+        );
+    }
+
+    #[test]
+    fn a_place_is_added_to_the_open_journey_where_the_pin_is() {
+        let rynek = rynek();
+        let mut fixture = Fixture::new("add-place", &[&rynek]);
+        let ostrow = lon_lat(17.0466, 51.1142);
+
+        fixture.wanderers.open(rynek.id);
+        fixture.wanderers.edited(Outcome::AddPlace);
+        assert_eq!(fixture.wanderers.pin, Some(Pin::Place));
+        assert!(fixture.wanderers.postcard.is_some());
+
+        fixture.wanderers.pinned(ostrow);
+        fixture.wanderers.edited(Outcome::StillOpen);
+
+        assert_eq!(fixture.wanderers.pin, None);
+        let postcard = fixture.wanderers.postcard.as_ref().unwrap();
+        assert_eq!(postcard.place().map(|place| place.position), Some(ostrow));
+        let saved = Journal::load(&fixture.path).unwrap();
+        let positions: Vec<_> = saved.journeys[0]
+            .places
+            .iter()
+            .map(|place| place.position)
+            .collect();
+        assert_eq!(positions, [rynek.places[0].position, ostrow]);
+    }
+
+    #[test]
+    fn a_click_beside_the_markers_while_the_pin_is_out_keeps_the_open_journey() {
+        let rynek = rynek();
+        let mut fixture = Fixture::new("click-pinning", &[&rynek]);
+        fixture.wanderers.open(rynek.id);
+        fixture.wanderers.edited(Outcome::AddPlace);
+
+        fixture.wanderers.clicked_on(None);
+
+        assert_eq!(fixture.wanderers.pin, Some(Pin::Place));
+        assert_eq!(fixture.edited_name(), Some("Rynek"));
     }
 
     #[test]

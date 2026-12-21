@@ -35,19 +35,18 @@ pub struct Guess {
 }
 
 impl Guess {
-    /// A journey of the guessed days and name, and a place on it: where the photo nearest the
-    /// middle was taken, visited on the first day, with all the photos.
-    pub fn journey(&self) -> (Journey, Place) {
-        let name = self.name.clone().unwrap_or_default();
-        let mut journey = Journey::new(name.clone());
+    /// A journey of the guessed days and name, with one place: where the photo nearest the middle
+    /// was taken, visited on the first day, with all the photos.
+    pub fn journey(&self) -> Journey {
+        let mut journey = Journey::new(self.name.clone().unwrap_or_default());
         journey.first = Some(self.first.date());
         journey.last = Some(self.last.date());
 
-        let mut place = Place::new(self.position, name);
+        let mut place = Place::new(self.position);
         place.date = Some(self.first.date());
         place.photos = self.photos.clone();
-        place.journey = Some(journey.id);
-        (journey, place)
+        journey.places.push(place);
+        journey
     }
 
     /// When its first and its last photo were taken.
@@ -56,18 +55,16 @@ impl Guess {
     }
 }
 
-/// The journeys in `shots` away from the journal's home, newest first. Photos already in one of its
-/// places or journeys, or taken when it says there was no journey, are left out. None without a
-/// home.
+/// The journeys in `shots` away from the journal's home, newest first. Photos already in the
+/// journal, or taken when it says there was no journey, are left out. None without a home.
 pub fn guess(shots: &[Shot], journal: &Journal) -> Vec<Guess> {
     let Some(home) = journal.home else {
         return Vec::new();
     };
     let used: HashSet<&str> = journal
-        .places
+        .journeys
         .iter()
-        .flat_map(|place| &place.photos)
-        .chain(journal.journeys.iter().flat_map(|journey| &journey.photos))
+        .flat_map(Journey::photos)
         .map(String::as_str)
         .collect();
     let no_journey = |taken: DateTime| {
@@ -232,11 +229,11 @@ mod tests {
             .collect()
     }
 
-    /// A journal with home in Wrocław, and `places`.
-    fn journal(places: Vec<Place>) -> Journal {
+    /// A journal with home in Wrocław, and `journeys`.
+    fn journal(journeys: Vec<Journey>) -> Journal {
         Journal {
             path: "wanderers.geojson".into(),
-            places,
+            journeys,
             home: Some(wroclaw()),
             ..Default::default()
         }
@@ -321,12 +318,14 @@ mod tests {
     }
 
     #[test]
-    fn photos_already_in_a_place_are_left_out() {
+    fn photos_already_in_the_journal_are_left_out() {
         let shots = [at_home(), in_tatry(4)].concat();
-        let mut place = Place::new(tatry(), "Morskie Oko");
+        let mut place = Place::new(tatry());
         place.photos = vec!["2025/Tatry/0.jpg".to_owned(), "2025/Tatry/1.jpg".to_owned()];
+        let mut journey = Journey::new("Tatry");
+        journey.places.push(place);
 
-        assert!(guess(&shots, &journal(vec![place])).is_empty());
+        assert!(guess(&shots, &journal(vec![journey])).is_empty());
     }
 
     #[test]
@@ -334,28 +333,18 @@ mod tests {
         let shots = [at_home(), in_tatry(3)].concat();
         let guess = guess(&shots, &journal(Vec::new())).remove(0);
 
-        let (journey, place) = guess.journey();
+        let journey = guess.journey();
 
         assert_eq!(journey.name, "Tatry");
         assert_eq!(journey.first, Some(date(2025, 7, 12)));
         assert_eq!(journey.last, Some(date(2025, 7, 12)));
-        assert!(journey.photos.is_empty());
-        assert_eq!(place.journey, Some(journey.id));
-        assert_eq!(place.name, "Tatry");
+        let [place] = journey.places.as_slice() else {
+            panic!("{:?}", journey.places);
+        };
+        assert_eq!(journey.name_of(place), "Tatry");
         assert_eq!(place.date, Some(date(2025, 7, 12)));
         assert_eq!(place.position, tatry());
         assert_eq!(place.photos, guess.photos);
-    }
-
-    #[test]
-    fn photos_already_in_a_journey_are_left_out() {
-        let shots = [at_home(), in_tatry(4)].concat();
-        let mut journey = Journey::new("Tatry");
-        journey.photos = vec!["2025/Tatry/0.jpg".to_owned(), "2025/Tatry/1.jpg".to_owned()];
-        let mut journal = journal(Vec::new());
-        journal.journeys = vec![journey];
-
-        assert!(guess(&shots, &journal).is_empty());
     }
 
     #[test]
