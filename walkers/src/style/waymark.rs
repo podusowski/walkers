@@ -4,6 +4,8 @@
 
 use std::collections::HashMap;
 
+use color::{AlphaColor, Srgb};
+
 use super::{
     Color, Dasharray, Filter, Float, IconShape, Layout, Paint, Style, StyleLayer, Value,
     exponential_zoom_interpolation, json, linear_zoom_interpolation,
@@ -255,6 +257,77 @@ impl Palette {
             contour_halo: "rgba(255, 255, 255, 0.6)".into(),
         }
     }
+
+    /// [`Palette::light`], faded, so that what is drawn over it stands out.
+    pub fn soft_light() -> Self {
+        Self::light().contrast(0.3, 0.7)
+    }
+
+    /// [`Palette::dark`], faded, so that what is drawn over it stands out.
+    pub fn soft_dark() -> Self {
+        Self::dark().contrast(0.7, 0.7)
+    }
+
+    /// With each color moved toward the background, to `shapes` of its contrast for lines and
+    /// areas, and to `text` of it for labels and landmarks. Halos stay as they are.
+    fn contrast(self, shapes: f32, text: f32) -> Self {
+        let background = &self.background;
+        let shape = |color: Color| toward(background, &color, shapes);
+        let text = |color: Color| toward(background, &color, text);
+        Self {
+            rail: shape(self.rail),
+            rail_tie: shape(self.rail_tie),
+            tram: shape(self.tram),
+            forest: shape(self.forest),
+            urban_green: shape(self.urban_green),
+            pier: shape(self.pier),
+            tunnel_casing: shape(self.tunnel_casing),
+            casing: self.casing,
+            landuse_dark: shape(self.landuse_dark),
+            bridge: shape(self.bridge),
+            structure: shape(self.structure),
+            path: shape(self.path),
+            cycleway: shape(self.cycleway),
+            muted: shape(self.muted),
+            highway: shape(self.highway),
+            road: shape(self.road),
+            label: text(self.label),
+            locality_text: text(self.locality_text),
+            water: shape(self.water),
+            water_label: text(self.water_label),
+            water_label_halo: self.water_label_halo,
+            station: text(self.station),
+            peak: text(self.peak),
+            hillshade_shadow: shape(self.hillshade_shadow),
+            hillshade_highlight: shape(self.hillshade_highlight),
+            hillshade_accent: shape(self.hillshade_accent),
+            contour: shape(self.contour),
+            contour_label: text(self.contour_label),
+            contour_halo: self.contour_halo,
+            background: self.background.clone(),
+        }
+    }
+}
+
+/// `color` mixed with `background`, keeping `contrast` of it: 1 is `color` and 0 is `background`.
+/// Its opacity stays as it is.
+fn toward(background: &Color, color: &Color, contrast: f32) -> Color {
+    let rgba = |color: &Color| {
+        let css = color.0.as_str().expect("palette colors are CSS strings");
+        css.parse::<AlphaColor<Srgb>>()
+            .expect("palette colors are valid CSS")
+            .to_rgba8()
+    };
+    let (background, color) = (rgba(background), rgba(color));
+    let mix = |from: u8, to: u8| (to as f32 + (from as f32 - to as f32) * contrast).round() as u8;
+    let (r, g, b) = (
+        mix(color.r, background.r),
+        mix(color.g, background.g),
+        mix(color.b, background.b),
+    );
+    format!("#{r:02x}{g:02x}{b:02x}{:02x}", color.a)
+        .as_str()
+        .into()
 }
 
 /// OpenMapTiles spreads land use over three layers.
@@ -1518,6 +1591,31 @@ mod tests {
     use crate::expression::Context;
     use serde_json::Value;
     use std::collections::HashMap;
+
+    #[test]
+    fn a_color_toward_the_background_keeps_part_of_its_contrast() {
+        let color = toward(&"#000000".into(), &"#ffffff".into(), 0.25);
+        assert_eq!(color.0, json!("#404040ff"));
+    }
+
+    #[test]
+    fn a_color_toward_the_background_keeps_its_opacity() {
+        let color = toward(&"#000000".into(), &"rgba(255, 255, 255, 0.8)".into(), 0.5);
+        assert_eq!(color.0, json!("#808080cc"));
+    }
+
+    #[test]
+    fn soft_palettes_fade_lines_and_text_but_not_halos() {
+        for (palette, soft) in [
+            (Palette::light(), Palette::soft_light()),
+            (Palette::dark(), Palette::soft_dark()),
+        ] {
+            assert_ne!(soft.road.0, palette.road.0);
+            assert_ne!(soft.label.0, palette.label.0);
+            assert_eq!(soft.casing.0, palette.casing.0);
+            assert_eq!(soft.background.0, palette.background.0);
+        }
+    }
 
     /// Size the style gives a label, found the way the renderer finds it: the layer which asks
     /// for this source layer and whose filter the feature passes.
