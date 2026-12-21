@@ -3,10 +3,11 @@
 
 use std::f32::consts::{FRAC_PI_2, TAU};
 
+use egui::{Color32, Visuals};
 use uuid::Uuid;
 use walkers::{
-    Feature, FeatureLayer, Filter, Float, IconShape, Layout, MemorySource, Paint, Position, Source,
-    SourceData, Style, StyleLayer, StyledSources, json,
+    Color, Feature, FeatureLayer, Filter, Float, IconShape, Layout, MemorySource, Paint, Palette,
+    Position, Source, SourceData, Style, StyleLayer, StyledSources, json,
 };
 
 use crate::journal::Place;
@@ -27,14 +28,23 @@ const HIGHLIGHTED: &str = "journal_highlighted";
 #[derive(Clone)]
 pub struct Places {
     source: MemorySource,
+    tone: Tone,
 }
 
 impl Default for Places {
     fn default() -> Self {
         Self {
             source: MemorySource::new(Vec::new()),
+            tone: Tone::Dark,
         }
     }
+}
+
+/// How light a basemap is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Tone {
+    Light,
+    Dark,
 }
 
 impl Places {
@@ -83,10 +93,19 @@ impl Places {
         true
     }
 
+    /// These places, to be drawn over a basemap of `tone`.
+    pub fn on(&self, tone: Tone) -> Self {
+        Self {
+            tone,
+            ..self.clone()
+        }
+    }
+
     /// `style`, with the places drawn over everything it draws. Its own sources are yet to be
     /// added.
     pub fn over(&self, mut style: Style, egui_ctx: &egui::Context) -> StyledSources {
-        style.layers.extend(layers());
+        let ink = Ink::new(self.tone, &egui_ctx.global_style().visuals);
+        style.layers.extend(layers(&ink));
         style.icons.extend(icons());
         StyledSources::new(style, egui_ctx.to_owned()).with_source(PLACES, self.source.clone())
     }
@@ -119,9 +138,38 @@ pub fn at(basemap: &mut StyledSources, position: Position, zoom: f64) -> Option<
         })
 }
 
+/// Colors of the names, as the journal panel shows the same places and trips.
+struct Ink {
+    /// A place's name: on a dark basemap, in the panel's strong text.
+    place: Color,
+    /// A trip's name, at half the opacity of a place's, as in the panel.
+    trip: Color,
+    /// Around a name, in the basemap's own background.
+    halo: Color,
+}
+
+impl Ink {
+    fn new(tone: Tone, visuals: &Visuals) -> Self {
+        let (place, halo) = match tone {
+            Tone::Light => (Color32::from_gray(0x1a), Palette::light().background),
+            Tone::Dark => (visuals.strong_text_color(), Palette::dark().background),
+        };
+        Self {
+            place: color_of(place),
+            trip: color_of(place.gamma_multiply(0.5)),
+            halo,
+        }
+    }
+}
+
+/// `color` as a style color.
+fn color_of(color: Color32) -> Color {
+    Color::from(color.to_hex().as_str())
+}
+
 /// Last in the style, so that they are placed before the basemap's labels. Names are apart from
 /// the pins, and placed after all of them, so that a pin stays when its name does not fit.
-fn layers() -> Vec<StyleLayer> {
+fn layers(ink: &Ink) -> Vec<StyleLayer> {
     vec![
         // names of the trips not in the journal yet, beside the heads of their pins
         StyleLayer::Symbol {
@@ -141,8 +189,8 @@ fn layers() -> Vec<StyleLayer> {
                 ..Default::default()
             },
             paint: Some(Paint {
-                text_color: Some("#e8e8e8".into()),
-                text_halo_color: Some("#000000a0".into()),
+                text_color: Some(ink.trip.clone()),
+                text_halo_color: Some(ink.halo.clone()),
                 text_halo_width: Some(Float(json!(1.6))),
                 ..Default::default()
             }),
@@ -166,8 +214,8 @@ fn layers() -> Vec<StyleLayer> {
                 ..Default::default()
             },
             paint: Some(Paint {
-                text_color: Some("#ffffff".into()),
-                text_halo_color: Some("#000000b8".into()),
+                text_color: Some(ink.place.clone()),
+                text_halo_color: Some(ink.halo.clone()),
                 text_halo_width: Some(Float(json!(1.6))),
                 ..Default::default()
             }),
@@ -190,8 +238,8 @@ fn layers() -> Vec<StyleLayer> {
                 ..Default::default()
             },
             paint: Some(Paint {
-                text_color: Some("#e8e8e8".into()),
-                text_halo_color: Some("#000000a0".into()),
+                text_color: Some(ink.trip.clone()),
+                text_halo_color: Some(ink.halo.clone()),
                 text_halo_width: Some(Float(json!(1.6))),
                 ..Default::default()
             }),
@@ -214,8 +262,8 @@ fn layers() -> Vec<StyleLayer> {
                 ..Default::default()
             },
             paint: Some(Paint {
-                text_color: Some("#ffffff".into()),
-                text_halo_color: Some("#000000b8".into()),
+                text_color: Some(ink.place.clone()),
+                text_halo_color: Some(ink.halo.clone()),
                 text_halo_width: Some(Float(json!(1.6))),
                 ..Default::default()
             }),
@@ -466,6 +514,25 @@ mod tests {
             at(&mut drawn(&places), rynek.position, 16.0),
             Some(Marker::Place(rynek.id))
         );
+    }
+
+    #[test]
+    fn names_are_dark_on_a_light_basemap_and_light_on_a_dark_one() {
+        let visuals = Visuals::dark();
+        let light = Ink::new(Tone::Light, &visuals);
+        let dark = Ink::new(Tone::Dark, &visuals);
+
+        assert_eq!(light.place.0, json!("#1a1a1aff"));
+        assert_eq!(light.halo.0, Palette::light().background.0);
+        assert_eq!(dark.place.0, json!("#ffffffff"));
+        assert_eq!(dark.halo.0, Palette::dark().background.0);
+    }
+
+    #[test]
+    fn a_trip_is_named_at_half_the_opacity_of_a_place_as_in_the_panel() {
+        let ink = Ink::new(Tone::Dark, &Visuals::dark());
+
+        assert_eq!(ink.trip.0, json!("#ffffff80"));
     }
 
     /// Places drawn over nothing.
