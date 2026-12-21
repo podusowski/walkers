@@ -83,6 +83,7 @@ impl App for WhatsHereMap {
 
         let clicked_at = Map::new(None, &mut self.map_memory, wroclaw)
             .with_layer(&mut self.map, 1.0)
+            .zoom_with_ctrl(false)
             .show(ui, |ui, response, projector, _| {
                 for attribution in attributions {
                     ui.hyperlink_to(attribution.text, attribution.url);

@@ -97,6 +97,7 @@ impl App for GeoJsonMap {
         Map::new(None, &mut self.map_memory, wroclaw)
             .with_layer(&mut self.basemap, 1.0)
             .with_layer(&mut self.gyms, 1.0)
+            .zoom_with_ctrl(false)
             .show(ui, |ui, _, _, _| {
                 for attribution in attributions {
                     ui.hyperlink_to(attribution.text, attribution.url);
