@@ -143,10 +143,6 @@ pub struct Journey {
 }
 
 impl Journey {
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "journeys are not made in the app yet")
-    )]
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             id: Uuid::new_v4(),

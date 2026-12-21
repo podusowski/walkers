@@ -11,7 +11,7 @@ use jiff::civil::{Date, DateTime};
 use walkers::Position;
 
 use crate::browser::{self, Browser};
-use crate::journal::{Journal, Place};
+use crate::journal::{Journal, Journey, Place};
 use crate::thumbnails::{self, LARGE, ROUNDING, Thumbnails, cover};
 use crate::trips::Trip;
 
@@ -72,14 +72,17 @@ impl Postcard {
         }
     }
 
-    /// The trip, as a new place. It goes in the journal once it is changed, or added as it is.
+    /// The trip, as a new place on a new journey. Both go in the journal once the place is changed,
+    /// or added as it is.
     pub fn suggested(trip: &Trip) -> Self {
-        let place = trip.place();
+        let (journey, place) = trip.journey();
         Self {
-            kind: Kind::Suggested(Suggested {
+            kind: Kind::Suggested(Box::new(Suggested {
                 place: place.clone(),
+                journey,
                 span: trip.span(),
-            }),
+                adding: false,
+            })),
             ..Self::of(&place)
         }
     }
@@ -108,12 +111,19 @@ impl Postcard {
     }
 
     /// Enough is known of a place not in the journal yet for it to go in. A suggested one is worth
-    /// it once it is changed.
+    /// it once it is changed, or added as it is.
     pub fn worth_adding(&self) -> bool {
         match &self.kind {
             Kind::InJournal => false,
             Kind::New => !self.place.name.trim().is_empty() || !self.place.photos.is_empty(),
-            Kind::Suggested(suggested) => self.place != suggested.place,
+            Kind::Suggested(suggested) => suggested.adding || self.place != suggested.place,
+        }
+    }
+
+    /// A suggested place is to go in the journal as it is.
+    pub fn add(&mut self) {
+        if let Kind::Suggested(suggested) = &mut self.kind {
+            suggested.adding = true;
         }
     }
 
@@ -135,15 +145,21 @@ pub enum Kind {
     New,
 
     /// Not in the journal yet, as it is suggested from a trip the photos tell of.
-    Suggested(Suggested),
+    Suggested(Box<Suggested>),
 }
 
 /// A trip the photos tell of, as it was suggested.
 pub struct Suggested {
     place: Place,
 
+    /// Which the place is on, and which goes in the journal with it.
+    pub journey: Journey,
+
     /// When its first and its last photo were taken.
     span: [DateTime; 2],
+
+    /// It is to go in the journal as it is.
+    adding: bool,
 }
 
 pub enum Outcome {
@@ -268,8 +284,7 @@ fn suggestion(ui: &mut Ui, postcard: &mut Postcard, left_top: Pos2) -> bool {
         ui.label(RichText::new("From your photos").color(Color32::from_white_alpha(210)));
         ui.add_space(4.);
         if ui.button("Add to journal").clicked() {
-            // As a new place with photos, it is worth adding as it is.
-            postcard.kind = Kind::New;
+            postcard.add();
         }
         not_a_trip = ui.button("Not a trip").clicked();
     });

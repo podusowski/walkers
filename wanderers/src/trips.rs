@@ -6,7 +6,7 @@ use jiff::SignedDuration;
 use jiff::civil::DateTime;
 use walkers::Position;
 
-use crate::journal::{Journal, Place};
+use crate::journal::{Journal, Journey, Place};
 use crate::scan::Shot;
 
 /// How far from home a photo is taken away from it, in kilometres.
@@ -35,12 +35,19 @@ pub struct Trip {
 }
 
 impl Trip {
-    /// A place visited on the trip's first day, with its photos.
-    pub fn place(&self) -> Place {
-        let mut place = Place::new(self.position, self.name.clone().unwrap_or_default());
+    /// A journey of the trip's days and name, and a place on it: where the photo nearest the
+    /// middle was taken, visited on the first day, with all the photos.
+    pub fn journey(&self) -> (Journey, Place) {
+        let name = self.name.clone().unwrap_or_default();
+        let mut journey = Journey::new(name.clone());
+        journey.first = Some(self.first.date());
+        journey.last = Some(self.last.date());
+
+        let mut place = Place::new(self.position, name);
         place.date = Some(self.first.date());
         place.photos = self.photos.clone();
-        place
+        place.journey = Some(journey.id);
+        (journey, place)
     }
 
     /// When its first and its last photo were taken.
@@ -186,7 +193,6 @@ mod tests {
     use walkers::lon_lat;
 
     use super::*;
-    use crate::journal::Journey;
 
     fn wroclaw() -> Position {
         lon_lat(17.0321, 51.1101)
@@ -320,6 +326,24 @@ mod tests {
         place.photos = vec!["2025/Tatry/0.jpg".to_owned(), "2025/Tatry/1.jpg".to_owned()];
 
         assert!(suggest(&shots, &journal(vec![place])).is_empty());
+    }
+
+    #[test]
+    fn a_trip_goes_in_as_a_journey_with_a_place_on_it() {
+        let shots = [at_home(), in_tatry(3)].concat();
+        let trip = suggest(&shots, &journal(Vec::new())).remove(0);
+
+        let (journey, place) = trip.journey();
+
+        assert_eq!(journey.name, "Tatry");
+        assert_eq!(journey.first, Some(date(2025, 7, 12)));
+        assert_eq!(journey.last, Some(date(2025, 7, 12)));
+        assert!(journey.photos.is_empty());
+        assert_eq!(place.journey, Some(journey.id));
+        assert_eq!(place.name, "Tatry");
+        assert_eq!(place.date, Some(date(2025, 7, 12)));
+        assert_eq!(place.position, tatry());
+        assert_eq!(place.photos, trip.photos);
     }
 
     #[test]

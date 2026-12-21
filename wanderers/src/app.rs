@@ -250,7 +250,8 @@ impl Wanderers {
     }
 
     /// Write the open place to the journal, if it changed. A new place goes in once it is
-    /// worth adding, and is not new from then on. Returns whether the journal changed.
+    /// worth adding, with its journey if it was suggested, and is not new from then on. Returns
+    /// whether the journal changed.
     fn keep(&mut self) -> bool {
         let (Some(postcard), Ok(journal)) = (&mut self.postcard, &mut self.journal) else {
             return false;
@@ -260,7 +261,11 @@ impl Wanderers {
             if !postcard.worth_adding() {
                 return false;
             }
-            postcard.kind = Kind::InJournal;
+            if let Kind::Suggested(suggested) =
+                std::mem::replace(&mut postcard.kind, Kind::InJournal)
+            {
+                journal.journeys.push(suggested.journey);
+            }
             self.selected = Some(Selected::Place(postcard.place.id));
             self.scroll_to_selected = true;
             journal.places.push(postcard.place.clone());
@@ -352,8 +357,8 @@ impl Wanderers {
         self.postcard = Some(postcard);
     }
 
-    /// The trip the photos tell of, by its place among them, goes into the journal as a place,
-    /// which is selected. The map moves to it.
+    /// The trip the photos tell of, by its place among them, goes into the journal as a journey with
+    /// a place on it, which is selected. The map moves to it.
     fn add_trip(&mut self, index: usize) {
         if index >= self.trips.len() {
             return;
@@ -364,7 +369,7 @@ impl Wanderers {
         };
 
         // Taken out now, not when the trips are guessed again, which may be a second later.
-        let place = self.trips.remove(index).place();
+        let (journey, place) = self.trips.remove(index).journey();
         self.selected = Some(Selected::Place(place.id));
         self.scroll_to_selected = true;
         self.map_memory.center_at(place.position);
@@ -372,6 +377,7 @@ impl Wanderers {
             .map_memory
             .set_zoom(self.map_memory.zoom().max(PLACE_ZOOM));
 
+        journal.journeys.push(journey);
         journal.places.push(place);
         self.save();
     }
@@ -1001,7 +1007,7 @@ mod tests {
     }
 
     #[test]
-    fn adding_a_trip_saves_it_as_a_place_and_selects_it() {
+    fn adding_a_trip_saves_it_as_a_journey_with_a_place_and_selects_the_place() {
         let rynek = rynek();
         let mut fixture = Fixture::new("add-trip", &[&rynek]);
         fixture.wanderers.trips = vec![trip()];
@@ -1014,6 +1020,9 @@ mod tests {
         assert_eq!(place.date, Some(jiff::civil::date(2025, 7, 12)));
         assert_eq!(place.photos, trip().photos);
         assert_eq!(place.position, trip().position);
+        assert_eq!(saved.journeys.len(), 1);
+        assert_eq!(saved.journeys[0].name, "Tatry");
+        assert_eq!(place.journey, Some(saved.journeys[0].id));
         assert_eq!(fixture.wanderers.selected, Some(Selected::Place(place.id)));
         assert!(fixture.wanderers.postcard.is_none());
         assert!(fixture.wanderers.trips.is_empty());
@@ -1045,10 +1054,35 @@ mod tests {
             Some(Selected::Trip(trip().span()))
         );
 
-        fixture.rename("Tatry 2025");
+        fixture.rename("Morskie Oko");
         fixture.wanderers.edited(Outcome::StillOpen);
-        assert_eq!(fixture.saved(), ["Tatry 2025"]);
+        assert_eq!(fixture.saved(), ["Morskie Oko"]);
         assert!(fixture.wanderers.open_suggestion().is_none());
+
+        // The journey keeps the trip's name.
+        let saved = Journal::load(&fixture.path).unwrap();
+        assert_eq!(saved.journeys.len(), 1);
+        assert_eq!(saved.journeys[0].name, "Tatry");
+        assert_eq!(saved.places[0].journey, Some(saved.journeys[0].id));
+    }
+
+    #[test]
+    fn an_open_trip_added_as_it_is_is_saved_with_its_journey() {
+        let mut fixture = Fixture::new("add-open-trip", &[]);
+        fixture.wanderers.trips = vec![trip()];
+
+        fixture.wanderers.open_trip(0);
+        fixture.wanderers.postcard.as_mut().unwrap().add();
+        fixture.wanderers.edited(Outcome::StillOpen);
+
+        let saved = Journal::load(&fixture.path).unwrap();
+        assert_eq!(fixture.saved(), ["Tatry"]);
+        assert_eq!(saved.journeys.len(), 1);
+        assert_eq!(saved.places[0].journey, Some(saved.journeys[0].id));
+        assert!(matches!(
+            fixture.wanderers.postcard.as_ref().unwrap().kind,
+            Kind::InJournal
+        ));
     }
 
     #[test]
