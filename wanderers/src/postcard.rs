@@ -3,7 +3,7 @@
 use egui::{
     Align, Align2, Button, Color32, CornerRadius, CursorIcon, FontId, Frame, Id, Key, Layout,
     Margin, Mesh, Order, Pos2, Rect, Response, RichText, ScrollArea, Sense, Shape, Stroke,
-    StrokeKind, TextEdit, TextStyle, Ui, UiBuilder, Vec2, Window, pos2, vec2,
+    StrokeKind, TextEdit, TextStyle, TextWrapMode, Ui, UiBuilder, Vec2, Window, pos2, vec2,
 };
 use egui_extras::DatePickerButton;
 use jiff::civil::{Date, DateTime};
@@ -27,6 +27,9 @@ const FRAMED: f32 = 2.;
 
 /// Narrowest the name of a place over its photos gets, in points.
 const HEADER_WIDTH: f32 = 110.;
+
+/// Widest the name of a place over its photos gets, in points.
+const NAME_WIDTH: f32 = 220.;
 
 /// Size of the journey's name, in points.
 const NAME: f32 = 32.;
@@ -793,8 +796,9 @@ fn strip(
                             ui.vertical(|ui| {
                                 ui.spacing_mut().item_spacing.y = 2.;
                                 if headers {
-                                    let width =
-                                        (place.photos.len() + 1) as f32 * (PHOTO + GAP) - GAP;
+                                    // Set, as near the edge the room left would squeeze it.
+                                    let width = group_width(ui, place, &journey);
+                                    ui.set_width(width);
                                     let name = header(ui, place, &journey, current, width, focus);
                                     done.typing |= name.has_focus();
                                     if name.gained_focus() && !current {
@@ -882,7 +886,27 @@ fn strip(
     done
 }
 
-/// The name of `place` and the day it was visited on, over its photos, at least `width` wide.
+/// How wide a place is in the strip: as wide as its photos and the tile after them, or as its name,
+/// if that is wider, but no narrower than [`HEADER_WIDTH`] and no wider than [`NAME_WIDTH`].
+fn group_width(ui: &Ui, place: &Place, journey: &str) -> f32 {
+    let photos = (place.photos.len() + 1) as f32 * (PHOTO + GAP) - GAP;
+    let name = if place.name.is_empty() {
+        journey
+    } else {
+        &place.name
+    };
+    let font = FontId::proportional(PLACE_NAME);
+    // A little more, for the cursor while it is typed.
+    let name = ui
+        .painter()
+        .layout_no_wrap(name.to_owned(), font, Color32::WHITE)
+        .size()
+        .x
+        + 4.;
+    photos.max(name.clamp(HEADER_WIDTH, NAME_WIDTH))
+}
+
+/// The name of `place` and the day it was visited on, over its photos, `width` wide.
 /// Dimmed unless it is the place `shown`. Its name takes the keyboard if it is shown and `focus`.
 /// Returns the name's response.
 fn header(
@@ -906,7 +930,7 @@ fn header(
             .text_color(Color32::from_white_alpha(alpha))
             .frame(Frame::NONE)
             .margin(Margin::ZERO)
-            .desired_width(width.max(HEADER_WIDTH)),
+            .desired_width(width),
     );
     if shown && focus {
         name.request_focus();
@@ -914,6 +938,8 @@ fn header(
     outline(ui, &name);
 
     ui.scope(|ui| {
+        // On one line, however little room there is.
+        ui.style_mut().wrap_mode = Some(TextWrapMode::Extend);
         ui.visuals_mut().button_frame = false;
         ui.visuals_mut().override_text_color = Some(Color32::from_white_alpha(alpha / 3 * 2));
         ui.spacing_mut().button_padding = Vec2::ZERO;
