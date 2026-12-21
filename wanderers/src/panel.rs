@@ -1,14 +1,17 @@
 //! The journal's places, listed by when they were visited.
 
 use egui::{
-    Align, Button, Color32, CornerRadius, Frame, Layout, Margin, RichText, ScrollArea, Sense,
-    Separator, Shape, Ui, vec2,
+    Align, Button, Color32, CornerRadius, Frame, Layout, Margin, Response, RichText, ScrollArea,
+    Sense, Separator, Shape, Ui, UiBuilder, vec2,
 };
 use jiff::civil::Date;
 use uuid::Uuid;
 
 use crate::journal::{Journal, Place};
+use crate::places::Marker;
+use crate::scan::Counts;
 use crate::thumbnails::{Thumbnails, tile};
+use crate::trips::Trip;
 
 /// Side of a photo in the list, in points.
 const PHOTO: f32 = 48.;
@@ -49,21 +52,47 @@ fn by_month(places: &[Place]) -> Vec<Month<'_>> {
 /// What happened to the list this frame.
 #[derive(Default)]
 pub struct Picked {
-    pub clicked: Option<Uuid>,
+    pub clicked: Option<Marker>,
+
+    /// The photo clicked, by its place among those of what was clicked.
+    pub photo: Option<usize>,
+
     pub hovered: Option<Uuid>,
 
     /// A new place is to be added.
     pub add: bool,
+
+    /// Home is to be set.
+    pub set_home: bool,
+
+    /// The trip the photos tell of, by its place among them, is to go into the journal.
+    pub add_trip: Option<usize>,
+
+    /// The trip the photos tell of, by its place among them, was no trip.
+    pub not_a_trip: Option<usize>,
 }
 
-/// The journal's places, by month, and a button to add one unless `adding` already. The
-/// `selected` place stands out, and is scrolled to if `scroll_to_selected`.
+/// What reading the photos found so far.
+pub struct FromPhotos<'a> {
+    pub counts: Counts,
+
+    /// Not in the journal yet.
+    pub trips: &'a [Trip],
+
+    /// The trip selected, by its place among them.
+    pub selected: Option<usize>,
+}
+
+/// The journal's places, by month, a button to add one unless `pinning` already, and what reading
+/// the photos found, `from_photos`. The `selected` place stands out, and is scrolled to if
+/// `scroll_to_selected`.
 pub fn show(
     ui: &mut Ui,
     journal: &Journal,
     selected: Option<Uuid>,
     scroll_to_selected: bool,
-    adding: bool,
+    pinning: bool,
+    from_photos: Option<FromPhotos>,
     thumbnails: &Thumbnails,
 ) -> Picked {
     let mut picked = Picked::default();
@@ -72,7 +101,7 @@ pub fn show(
     ui.horizontal(|ui| {
         ui.heading("Journal");
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            picked.add = ui.add_enabled(!adding, Button::new("+ Add")).clicked();
+            picked.add = ui.add_enabled(!pinning, Button::new("+ Add")).clicked();
         });
     });
     ui.weak(match journal.places.len() {
@@ -84,19 +113,17 @@ pub fn show(
     ScrollArea::vertical().show(ui, |ui| {
         for month in by_month(&journal.places) {
             ui.add_space(10.);
-            ui.horizontal(|ui| {
-                ui.strong(month.title);
-                ui.add(Separator::default().horizontal());
-            });
+            heading(ui, &month.title);
 
             for place in month.places {
                 let is_selected = selected == Some(place.id);
-                let response = entry(ui, place, journal, thumbnails, is_selected);
+                let (response, photo) = entry(ui, place, journal, thumbnails, is_selected);
 
-                if response.clicked() {
-                    picked.clicked = Some(place.id);
+                if response.clicked() || photo.is_some() {
+                    picked.clicked = Some(Marker::Place(place.id));
+                    picked.photo = photo;
                 }
-                if response.hovered() {
+                if response.contains_pointer() {
                     picked.hovered = Some(place.id);
                 }
                 if is_selected && scroll_to_selected {
@@ -104,25 +131,186 @@ pub fn show(
                 }
             }
         }
+
+        if let Some(from_photos) = from_photos {
+            ui.add_space(10.);
+            heading(ui, "From your photos");
+            if journal.home.is_none() {
+                ui.weak("Set your home, and trips away from it show up here.");
+                let set_home = Button::new("Set home…");
+                picked.set_home = ui.add_enabled(!pinning, set_home).clicked();
+            } else {
+                for (index, trip) in from_photos.trips.iter().enumerate() {
+                    let is_selected = from_photos.selected == Some(index);
+                    let scroll = is_selected && scroll_to_selected;
+                    match suggestion(ui, trip, journal, thumbnails, is_selected, scroll) {
+                        Some(Answer::Click(photo)) => {
+                            picked.clicked = Some(Marker::Trip(index));
+                            picked.photo = photo;
+                        }
+                        Some(Answer::Add) => picked.add_trip = Some(index),
+                        Some(Answer::NotATrip) => picked.not_a_trip = Some(index),
+                        None => {}
+                    }
+                }
+                ui.add_space(6.);
+                ui.horizontal(|ui| {
+                    guessing(ui, from_photos);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let change = Button::new("Change home").small().frame(false);
+                        picked.set_home = ui.add_enabled(!pinning, change).clicked();
+                    });
+                });
+            }
+        }
     });
 
     picked
 }
 
-/// One place: the day of the visit, its name and some of its photos. Clicked anywhere, it is
-/// clicked as a whole.
+/// A heading over part of the list, with a line after it.
+fn heading(ui: &mut Ui, text: &str) {
+    ui.horizontal(|ui| {
+        ui.strong(text);
+        ui.add(Separator::default().horizontal());
+    });
+}
+
+/// What is to become of a trip the photos tell of.
+enum Answer {
+    /// The trip, or one of its photos, by its place among them.
+    Click(Option<usize>),
+    Add,
+    NotATrip,
+}
+
+/// A trip the photos tell of: the day it started, its name, its days and some of its photos. It is
+/// dimmed, as it is not in the journal yet. Its buttons are not. It stands out while `selected`,
+/// and is scrolled to if `scroll`.
+fn suggestion(
+    ui: &mut Ui,
+    trip: &Trip,
+    journal: &Journal,
+    thumbnails: &Thumbnails,
+    selected: bool,
+    scroll: bool,
+) -> Option<Answer> {
+    let mut answer = None;
+    let card = card(ui, trip.span(), selected, |ui| {
+        ui.horizontal_top(|ui| {
+            ui.scope(|ui| {
+                ui.multiply_opacity(0.5);
+                day(ui, Some(trip.first.date()));
+            });
+
+            ui.vertical(|ui| {
+                let photo = ui
+                    .scope(|ui| {
+                        ui.multiply_opacity(0.5);
+                        let name = trip.name.as_deref().unwrap_or("Away from home");
+                        ui.label(RichText::new(name).size(15.).strong());
+                        let count = match trip.photos.len() {
+                            1 => "1 photo".to_owned(),
+                            count => format!("{count} photos"),
+                        };
+                        ui.weak(format!(
+                            "{} · {count}",
+                            days(trip.first.date(), trip.last.date())
+                        ));
+                        photos(ui, &trip.photos, journal, thumbnails)
+                    })
+                    .inner;
+                if photo.is_some() {
+                    answer = Some(Answer::Click(photo));
+                }
+
+                ui.horizontal(|ui| {
+                    if ui.button("Add to journal").clicked() {
+                        answer = Some(Answer::Add);
+                    }
+                    if ui.button("Not a trip").clicked() {
+                        answer = Some(Answer::NotATrip);
+                    }
+                });
+            });
+        });
+    });
+
+    if card.clicked() {
+        answer = Some(Answer::Click(None));
+    }
+    if scroll {
+        card.scroll_to_me(Some(Align::Center));
+    }
+    answer
+}
+
+/// The days from `first` to `last`, such as "12–13 July 2025".
+fn days(first: Date, last: Date) -> String {
+    let last_day = last.strftime("%-d %B %Y");
+    if first == last {
+        last_day.to_string()
+    } else if (first.year(), first.month()) == (last.year(), last.month()) {
+        format!("{}–{last_day}", first.day())
+    } else if first.year() == last.year() {
+        format!("{} – {last_day}", first.strftime("%-d %B"))
+    } else {
+        format!("{} – {last_day}", first.strftime("%-d %B %Y"))
+    }
+}
+
+/// Some of the `photos` in a row, and how many more there are. Returns the one clicked, by its
+/// place among them.
+fn photos(
+    ui: &mut Ui,
+    photos: &[String],
+    journal: &Journal,
+    thumbnails: &Thumbnails,
+) -> Option<usize> {
+    let mut clicked = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.;
+        for (index, photo) in photos.iter().take(PHOTOS_SHOWN).enumerate() {
+            if tile(ui, thumbnails, &journal.photo(photo), PHOTO).clicked() {
+                clicked = Some(index);
+            }
+        }
+        if photos.len() > PHOTOS_SHOWN {
+            ui.weak(format!("+{}", photos.len() - PHOTOS_SHOWN));
+        }
+    });
+    clicked
+}
+
+/// How many photos the trips were guessed from, or are being guessed from.
+fn guessing(ui: &mut Ui, from_photos: FromPhotos) {
+    let Counts { read, done } = from_photos.counts;
+    if !done {
+        ui.spinner();
+        let more = if from_photos.trips.is_empty() {
+            ""
+        } else {
+            "more "
+        };
+        ui.weak(format!("Guessing {more}trips: {read} photos read"));
+    } else if from_photos.trips.is_empty() {
+        ui.weak(format!("No trips in {read} photos"));
+    } else {
+        ui.weak(format!("Guessed from {read} photos"));
+    }
+}
+
+/// One place: the day of the visit, its name and some of its photos. Returns the photo clicked, by
+/// its place among them, if one was.
 fn entry(
     ui: &mut Ui,
     place: &Place,
     journal: &Journal,
     thumbnails: &Thumbnails,
     selected: bool,
-) -> egui::Response {
-    // Painted once it is known whether the entry is hovered.
-    let background = ui.painter().add(Shape::Noop);
-
-    let inner = Frame::new().inner_margin(Margin::same(6)).show(ui, |ui| {
-        ui.set_width(ui.available_width());
+) -> (Response, Option<usize>) {
+    let mut photo = None;
+    let response = card(ui, place.id, selected, |ui| {
         ui.horizontal_top(|ui| {
             day(ui, place.date);
 
@@ -137,36 +325,47 @@ fn entry(
                 if place.photos.is_empty() {
                     ui.weak("No photos");
                 } else {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.;
-                        for photo in place.photos.iter().take(PHOTOS_SHOWN) {
-                            tile(ui, thumbnails, &journal.photo(photo), PHOTO);
-                        }
-                        if place.photos.len() > PHOTOS_SHOWN {
-                            ui.weak(format!("+{}", place.photos.len() - PHOTOS_SHOWN));
-                        }
-                    });
+                    photo = photos(ui, &place.photos, journal, thumbnails);
                 }
             });
         });
     });
+    (response, photo)
+}
 
-    let rect = inner.response.rect;
-    let response = ui.interact(rect, ui.scope_id().with(place.id), Sense::click());
+/// Part of the list, which takes the clicks that what it holds does not take. It stands out while
+/// `selected`, or pointed at.
+fn card(
+    ui: &mut Ui,
+    id_salt: impl egui::AsIdSalt,
+    selected: bool,
+    add_contents: impl FnOnce(&mut Ui),
+) -> Response {
+    // Painted once it is known whether the card is pointed at.
+    let background = ui.painter().add(Shape::Noop);
+
+    let builder = UiBuilder::new().id_salt(id_salt).sense(Sense::click());
+    let response = ui
+        .scope_builder(builder, |ui| {
+            Frame::new().inner_margin(Margin::same(6)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                add_contents(ui);
+            });
+        })
+        .response;
 
     let visuals = ui.visuals();
     let fill = if selected {
         visuals.selection.bg_fill
-    } else if response.hovered() {
+    } else if response.contains_pointer() {
         visuals.widgets.hovered.weak_bg_fill
     } else {
         Color32::TRANSPARENT
     };
     ui.painter().set(
         background,
-        Shape::rect_filled(rect, CornerRadius::same(4), fill),
+        Shape::rect_filled(response.rect, CornerRadius::same(4), fill),
     );
-
     response
 }
 
@@ -264,5 +463,22 @@ mod tests {
     #[test]
     fn an_empty_journal_has_no_months() {
         assert!(by_month(&[]).is_empty());
+    }
+
+    #[test]
+    fn days_are_written_with_as_little_repeated_as_can_be() {
+        assert_eq!(days(date(2025, 7, 13), date(2025, 7, 13)), "13 July 2025");
+        assert_eq!(
+            days(date(2025, 7, 12), date(2025, 7, 15)),
+            "12–15 July 2025"
+        );
+        assert_eq!(
+            days(date(2025, 6, 30), date(2025, 7, 2)),
+            "30 June – 2 July 2025"
+        );
+        assert_eq!(
+            days(date(2024, 12, 30), date(2025, 1, 2)),
+            "30 December 2024 – 2 January 2025"
+        );
     }
 }

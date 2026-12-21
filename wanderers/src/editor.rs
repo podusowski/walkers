@@ -7,12 +7,13 @@ use egui::{
     Ui, UiBuilder, Vec2, Window, pos2, vec2,
 };
 use egui_extras::DatePickerButton;
-use jiff::civil::Date;
+use jiff::civil::{Date, DateTime};
 use walkers::Position;
 
 use crate::browser::{self, Browser};
 use crate::journal::{Journal, Place};
-use crate::thumbnails::{LARGE, SMALL, Thumbnails, cover};
+use crate::thumbnails::{self, LARGE, ROUNDING, Thumbnails, cover};
+use crate::trips::Trip;
 
 /// Side of a photo in the row over the bottom right, in points.
 const PHOTO: f32 = 44.;
@@ -36,13 +37,12 @@ fn today() -> Date {
     jiff::ZonedDateTime::now().date()
 }
 
-/// A place being edited: a new one, or one of the journal's.
+/// A place being edited: a new one, one of the journal's, or a trip the photos tell of.
 pub struct Editing {
     /// A copy, which replaces the journal's once saved.
     pub place: Place,
 
-    /// Not in the journal yet.
-    pub new: bool,
+    pub kind: Kind,
 
     /// Index of the photo shown big.
     shown: usize,
@@ -66,8 +66,20 @@ impl Editing {
         let mut place = Place::new(position, "");
         place.date = Some(today());
         Self {
-            new: true,
+            kind: Kind::New,
             wants_focus: true,
+            ..Self::of(&place)
+        }
+    }
+
+    /// The trip, as a new place. It goes in the journal once it is changed, or added as it is.
+    pub fn suggested(trip: &Trip) -> Self {
+        let place = trip.place();
+        Self {
+            kind: Kind::Suggested(Suggested {
+                place: place.clone(),
+                span: trip.span(),
+            }),
             ..Self::of(&place)
         }
     }
@@ -75,7 +87,7 @@ impl Editing {
     pub fn of(place: &Place) -> Self {
         Self {
             place: place.clone(),
-            new: false,
+            kind: Kind::Saved,
             shown: 0,
             browser: None,
             wants_focus: false,
@@ -84,21 +96,63 @@ impl Editing {
         }
     }
 
+    /// Show the photo at `index` big.
+    pub fn show_photo(&mut self, index: usize) {
+        // Kept within the photos when it is drawn.
+        self.shown = index;
+    }
+
     /// The name is being typed, so the place is not worth saving yet.
     pub fn typing(&self) -> bool {
         self.typing
     }
 
-    /// Enough is known of a new place for it to go in the journal.
+    /// Enough is known of a place not in the journal yet for it to go in. A suggested one is worth
+    /// it once it is changed.
     pub fn worth_adding(&self) -> bool {
-        !self.place.name.trim().is_empty() || !self.place.photos.is_empty()
+        match &self.kind {
+            Kind::Saved => false,
+            Kind::New => !self.place.name.trim().is_empty() || !self.place.photos.is_empty(),
+            Kind::Suggested(suggested) => self.place != suggested.place,
+        }
     }
+
+    /// When the trip it was suggested from was, if it is still a suggestion.
+    pub fn suggested_span(&self) -> Option<[DateTime; 2]> {
+        match &self.kind {
+            Kind::Suggested(suggested) => Some(suggested.span),
+            _ => None,
+        }
+    }
+}
+
+/// Where the place being edited stands with the journal.
+pub enum Kind {
+    /// In the journal.
+    Saved,
+
+    /// Not in the journal yet.
+    New,
+
+    /// Not in the journal yet, as it is suggested from a trip the photos tell of.
+    Suggested(Suggested),
+}
+
+/// A trip the photos tell of, as it was suggested.
+pub struct Suggested {
+    place: Place,
+
+    /// When its first and its last photo were taken.
+    span: [DateTime; 2],
 }
 
 pub enum Outcome {
     StillOpen,
     Close,
     Remove,
+
+    /// The suggested place was no trip.
+    NotATrip,
 }
 
 /// The window with the place, as a postcard: one of its photos fills it, with the rest over it. Its
@@ -110,7 +164,7 @@ pub fn show(
     journal: &Journal,
     thumbnails: &Thumbnails,
 ) -> Outcome {
-    let mut closed = false;
+    let mut outcome = Outcome::StillOpen;
     let size = (map.size() - egui::Vec2::splat(2. * MARGIN)).min(MOST);
 
     let window = Window::new("Place")
@@ -126,7 +180,7 @@ pub fn show(
         .pivot(Align2::CENTER_CENTER)
         .default_pos(map.center())
         .show(ctx, |ui| {
-            closed = postcard(ui, editing, journal, thumbnails)
+            outcome = postcard(ui, editing, journal, thumbnails)
         });
 
     let center = window.map_or(map.center(), |window| window.response.rect.center());
@@ -146,22 +200,21 @@ pub fn show(
         };
     }
 
-    if closed || escaped {
-        Outcome::Close
-    } else {
-        Outcome::StillOpen
+    match outcome {
+        Outcome::StillOpen if escaped => Outcome::Close,
+        outcome => outcome,
     }
 }
 
 /// The photo shown filling the window. Over it: the name and date at the bottom left, the photos
-/// at the bottom right, and buttons to close and for more at the top right. Returns whether to
-/// close.
+/// at the bottom right, and buttons to close and for more at the top right. A suggested place also
+/// has buttons to add it or say it was no trip at the top left.
 fn postcard(
     ui: &mut Ui,
     editing: &mut Editing,
     journal: &Journal,
     thumbnails: &Thumbnails,
-) -> bool {
+) -> Outcome {
     let all = ui.available_rect_before_wrap();
     ui.allocate_rect(all, Sense::hover());
 
@@ -188,10 +241,49 @@ fn postcard(
 
     let closed = round(ui, all.right_top() + vec2(-26., 26.), 16., "✕").clicked();
     more(ui, editing, journal, all.right_top() + vec2(-66., 26.));
+    let not_a_trip = suggestion(ui, editing, all.left_top() + vec2(20., 10.));
     arrows(ui, editing, all);
     about(ui, editing, all);
     row(ui, editing, journal, thumbnails, all);
-    closed
+
+    if not_a_trip {
+        Outcome::NotATrip
+    } else if closed {
+        Outcome::Close
+    } else {
+        Outcome::StillOpen
+    }
+}
+
+/// For a suggested place: where it comes from, and buttons to add it as it is or to say it was no
+/// trip, starting at `left_top`. Returns whether it was no trip.
+fn suggestion(ui: &mut Ui, editing: &mut Editing, left_top: Pos2) -> bool {
+    if !matches!(editing.kind, Kind::Suggested(_)) {
+        return false;
+    }
+
+    let mut not_a_trip = false;
+    let rect = Rect::from_min_size(left_top, vec2(400., 32.));
+    let layout = Layout::left_to_right(Align::Center);
+    ui.scope_builder(UiBuilder::new().max_rect(rect).layout(layout), |ui| {
+        dark_buttons(ui);
+        ui.label(RichText::new("From your photos").color(Color32::from_white_alpha(210)));
+        ui.add_space(4.);
+        if ui.button("Add to journal").clicked() {
+            // As a new place with photos, it is worth adding as it is.
+            editing.kind = Kind::New;
+        }
+        not_a_trip = ui.button("Not a trip").clicked();
+    });
+    not_a_trip
+}
+
+/// Buttons in `ui` which let the photo under them show through.
+fn dark_buttons(ui: &mut Ui) {
+    let visuals = ui.visuals_mut();
+    visuals.override_text_color = Some(Color32::WHITE);
+    visuals.widgets.inactive.weak_bg_fill = Color32::from_black_alpha(110);
+    visuals.widgets.hovered.weak_bg_fill = Color32::from_black_alpha(170);
 }
 
 /// The arrow keys flip through the photos.
@@ -272,10 +364,8 @@ fn round(ui: &mut Ui, center: Pos2, radius: f32, text: &str) -> Response {
 fn more(ui: &mut Ui, editing: &mut Editing, journal: &Journal, center: Pos2) {
     let rect = Rect::from_center_size(center, Vec2::splat(32.));
     ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
+        dark_buttons(ui);
         let visuals = ui.visuals_mut();
-        visuals.override_text_color = Some(Color32::WHITE);
-        visuals.widgets.inactive.weak_bg_fill = Color32::from_black_alpha(110);
-        visuals.widgets.hovered.weak_bg_fill = Color32::from_black_alpha(170);
         for widget in [
             &mut visuals.widgets.inactive,
             &mut visuals.widgets.hovered,
@@ -295,7 +385,7 @@ fn more(ui: &mut Ui, editing: &mut Editing, journal: &Journal, center: Pos2) {
             {
                 editing.place.photos.remove(editing.shown);
             }
-            if !editing.new {
+            if matches!(editing.kind, Kind::Saved) {
                 ui.separator();
                 if ui.button("Remove the place…").clicked() {
                     editing.removing = true;
@@ -432,9 +522,8 @@ fn row(ui: &mut Ui, editing: &mut Editing, journal: &Journal, thumbnails: &Thumb
 
 /// A photo in the row, cut to a square. Dimmed unless it is shown or pointed at.
 fn tile(ui: &mut Ui, thumbnails: &Thumbnails, path: &std::path::Path, shown: bool) -> Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(PHOTO), Sense::click());
-    let corner_radius = CornerRadius::same(6);
-    cover(ui, thumbnails, path, SMALL, rect, corner_radius);
+    let response = thumbnails::tile(ui, thumbnails, path, PHOTO);
+    let rect = response.rect;
 
     if shown {
         ui.painter().rect_stroke(
@@ -444,8 +533,11 @@ fn tile(ui: &mut Ui, thumbnails: &Thumbnails, path: &std::path::Path, shown: boo
             StrokeKind::Inside,
         );
     } else if !response.hovered() {
-        ui.painter()
-            .rect_filled(rect, corner_radius, Color32::from_black_alpha(100));
+        ui.painter().rect_filled(
+            rect,
+            CornerRadius::same(ROUNDING),
+            Color32::from_black_alpha(100),
+        );
     }
     response
 }

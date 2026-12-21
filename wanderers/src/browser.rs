@@ -5,17 +5,14 @@ use std::path::Path;
 
 use egui::{
     Align, Align2, Button, Color32, CornerRadius, FontId, Frame, Key, Layout, Margin, Order, Panel,
-    Pos2, Response, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2, Window, vec2,
+    Pos2, Response, RichText, ScrollArea, Stroke, StrokeKind, Ui, Window, vec2,
 };
 
 use crate::journal::Journal;
-use crate::thumbnails::{SMALL, Thumbnails, cover};
+use crate::thumbnails::{self, ROUNDING, Thumbnails};
 
 /// Side of the square a photo is shown in, in points.
 const PHOTO: f32 = 112.;
-
-/// Rounding of a photo's corners, in points.
-const ROUNDING: u8 = 6;
 
 /// Extensions of the files shown as photos, in lower case.
 const EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "webp"];
@@ -271,16 +268,9 @@ fn chosen(count: usize) -> String {
 /// A photo cut to a square. A chosen one is outlined, with its `number` among the chosen in a
 /// corner. Pointing at one which is not chosen shows an empty circle there.
 fn tile(ui: &mut Ui, thumbnails: &Thumbnails, path: &Path, number: Option<usize>) -> Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(PHOTO), Sense::click());
-
-    // Made only once scrolled into view, so that a big folder does not make all of them at once.
-    if !ui.is_rect_visible(rect) {
-        return response;
-    }
-
+    let response = thumbnails::tile(ui, thumbnails, path, PHOTO);
+    let rect = response.rect;
     let corner_radius = CornerRadius::same(ROUNDING);
-    let error = cover(ui, thumbnails, path, SMALL, rect, corner_radius);
-
     let selection = ui.visuals().selection.bg_fill;
     let corner = rect.right_top() + vec2(-16., 16.);
     match number {
@@ -312,11 +302,7 @@ fn tile(ui: &mut Ui, thumbnails: &Thumbnails, path: &Path, number: Option<usize>
         None => {}
     }
 
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    response.on_hover_text(match error {
-        Some(error) => format!("{name}\n{error}"),
-        None => name.into_owned(),
-    })
+    response
 }
 
 /// Path within the journal's folder of `name`, which is in `folder`, also within it.
@@ -356,7 +342,7 @@ fn list(folder: &Path) -> io::Result<Listing> {
     Ok(listing)
 }
 
-fn is_photo(name: &str) -> bool {
+pub fn is_photo(name: &str) -> bool {
     Path::new(name)
         .extension()
         .and_then(|extension| extension.to_str())
@@ -393,6 +379,8 @@ mod tests {
             Journal {
                 path: self.0.join("wanderers.geojson"),
                 places: Vec::new(),
+                home: None,
+                not_trips: Vec::new(),
             }
         }
     }
