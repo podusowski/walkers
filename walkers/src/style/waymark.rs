@@ -31,6 +31,7 @@ const SOURCE: &str = "openmaptiles";
 #[derive(Clone, Debug)]
 pub struct Waymark {
     palette: Palette,
+    detail: Detail,
     hillshade: Option<String>,
     contours: Option<String>,
 }
@@ -40,9 +41,16 @@ impl Waymark {
     pub fn new(palette: Palette) -> Self {
         Self {
             palette,
+            detail: Detail::full(),
             hillshade: None,
             contours: None,
         }
+    }
+
+    /// Drawing what crowds the map from afar only from the zoom levels in `detail`.
+    pub fn detail(mut self, detail: Detail) -> Self {
+        self.detail = detail;
+        self
     }
 
     /// With the elevation of `source` shaded into relief, over land and water.
@@ -59,7 +67,7 @@ impl Waymark {
     }
 
     pub fn build(self) -> Style {
-        build(&self.palette, self.hillshade, self.contours)
+        build(&self.palette, &self.detail, self.hillshade, self.contours)
     }
 }
 
@@ -330,6 +338,85 @@ fn toward(background: &Color, color: &Color, contrast: f32) -> Color {
         .into()
 }
 
+/// From which zoom level a [`Waymark`] draws what crowds the map from afar.
+///
+/// ```
+/// # use walkers::{Detail, Palette, Waymark};
+/// let detail = Detail {
+///     peaks: 8.0,
+///     ..Detail::quiet()
+/// };
+/// let style = Waymark::new(Palette::soft_light()).detail(detail).build();
+/// ```
+#[derive(Clone, Debug)]
+pub struct Detail {
+    /// Names of regions, such as states and provinces.
+    pub regions: f32,
+    /// Places named in their own language. Further out, they are named in English where they
+    /// have an English name.
+    pub local_names: f32,
+    /// Country borders at their full width. Further out, they are thinner.
+    pub borders: f32,
+    /// Neighbourhoods, suburbs and quarters.
+    pub neighbourhoods: f32,
+    /// Peaks, and their names.
+    pub peaks: f32,
+    /// The heights of peaks.
+    pub peak_heights: f32,
+    /// Railway stations.
+    pub stations: f32,
+    /// Motorway exits.
+    pub exits: f32,
+    /// Paths and tracks.
+    pub paths: f32,
+    /// Tram lines.
+    pub tram_lines: f32,
+}
+
+impl Detail {
+    /// Everything, from as far out as there is anything to draw.
+    pub fn full() -> Self {
+        Self {
+            regions: 0.0,
+            local_names: 0.0,
+            borders: 0.0,
+            neighbourhoods: 0.0,
+            peaks: 0.0,
+            peak_heights: 0.0,
+            stations: 0.0,
+            exits: 0.0,
+            paths: 0.0,
+            tram_lines: 0.0,
+        }
+    }
+
+    /// Less from afar, so that what is drawn over the map stands out.
+    pub fn quiet() -> Self {
+        Self {
+            regions: 5.0,
+            local_names: 6.0,
+            borders: 6.0,
+            neighbourhoods: 13.0,
+            peaks: 10.0,
+            peak_heights: 12.0,
+            stations: 12.0,
+            exits: 13.0,
+            paths: 15.0,
+            tram_lines: 15.0,
+        }
+    }
+}
+
+/// The name of a place, in English further out than `local_names`, where it has one.
+fn place_name(local_names: f32) -> Value {
+    json!([
+        "case",
+        ["<", ["zoom"], local_names],
+        ["coalesce", ["get", "name:en"], ["get", "name"]],
+        ["get", "name"]
+    ])
+}
+
 /// OpenMapTiles spreads land use over three layers.
 const LANDUSE: [&str; 3] = ["landcover", "landuse", "park"];
 
@@ -479,7 +566,12 @@ fn relief(
     hillshade.into_iter().chain(contours).collect()
 }
 
-fn build(palette: &Palette, hillshade: Option<String>, contours: Option<String>) -> Style {
+fn build(
+    palette: &Palette,
+    detail: &Detail,
+    hillshade: Option<String>,
+    contours: Option<String>,
+) -> Style {
     // Parking aisles and driveways only from up close, as they cover car parks and housing
     // estates in a mesh of lines.
     let service_road_shown = json!([
@@ -728,7 +820,8 @@ fn build(palette: &Palette, hillshade: Option<String>, contours: Option<String>)
                 "all",
                 ["==", "$type", "LineString"],
                 ["==", "brunnel", "tunnel"],
-                ["in", "class", "path", "track"]
+                ["in", "class", "path", "track"],
+                [">=", ["zoom"], detail.paths]
             ]))),
             paint: Paint {
                 line_color: Some(palette.tunnel_casing.clone()),
@@ -797,7 +890,8 @@ fn build(palette: &Palette, hillshade: Option<String>, contours: Option<String>)
                 "all",
                 ["==", "$type", "LineString"],
                 ["==", "brunnel", "tunnel"],
-                ["in", "class", "path", "track"]
+                ["in", "class", "path", "track"],
+                [">=", ["zoom"], detail.paths]
             ]))),
             paint: path_paint(&palette.structure, &palette.structure),
         },
@@ -890,7 +984,8 @@ fn build(palette: &Palette, hillshade: Option<String>, contours: Option<String>)
                 ["!=", "brunnel", "tunnel"],
                 ["!=", "brunnel", "bridge"],
                 ["in", "class", "path", "track"],
-                ["!=", "subclass", "pier"]
+                ["!=", "subclass", "pier"],
+                [">=", ["zoom"], detail.paths]
             ]))),
             paint: path_paint(&palette.path, &palette.cycleway),
         },
@@ -994,7 +1089,8 @@ fn build(palette: &Palette, hillshade: Option<String>, contours: Option<String>)
             filter: Some(Filter(json!([
                 "all",
                 ["==", "$type", "LineString"],
-                ["==", "class", "transit"]
+                ["==", "class", "transit"],
+                [">=", ["zoom"], detail.tram_lines]
             ]))),
             paint: Paint {
                 line_color: Some(palette.tram.clone()),
@@ -1013,7 +1109,11 @@ fn build(palette: &Palette, hillshade: Option<String>, contours: Option<String>)
             ]))),
             paint: Paint {
                 line_color: Some(palette.label.clone()),
-                line_width: Some(Float(json!(2))),
+                // Half as wide three zoom levels out.
+                line_width: Some(linear_zoom_interpolation(&[
+                    (f64::from(detail.borders) - 3.0, 1.0),
+                    (f64::from(detail.borders), 2.0),
+                ])),
                 ..Default::default()
             },
         },
@@ -1025,7 +1125,8 @@ fn build(palette: &Palette, hillshade: Option<String>, contours: Option<String>)
                 "all",
                 ["==", "$type", "LineString"],
                 ["==", "brunnel", "bridge"],
-                ["in", "class", "path", "track"]
+                ["in", "class", "path", "track"],
+                [">=", ["zoom"], detail.paths]
             ]))),
             paint: path_paint(&palette.path, &palette.cycleway),
         },
@@ -1178,7 +1279,7 @@ fn build(palette: &Palette, hillshade: Option<String>, contours: Option<String>)
         StyleLayer::Symbol {
             source: Some(SOURCE.into()),
             source_layer: "transportation_name".into(),
-            minzoom: None,
+            minzoom: Some(detail.exits),
             filter: Some(Filter(json!(["==", "subclass", "junction"]))),
             layout: Layout {
                 icon_image: Some(json!("junction")),
@@ -1221,7 +1322,7 @@ fn build(palette: &Palette, hillshade: Option<String>, contours: Option<String>)
         StyleLayer::Symbol {
             source: Some(SOURCE.into()),
             source_layer: "place".into(),
-            minzoom: None,
+            minzoom: Some(detail.neighbourhoods),
             filter: Some(Filter(json!([
                 "in",
                 "class",
@@ -1249,7 +1350,7 @@ fn build(palette: &Palette, hillshade: Option<String>, contours: Option<String>)
         StyleLayer::Symbol {
             source: Some(SOURCE.into()),
             source_layer: "poi".into(),
-            minzoom: None,
+            minzoom: Some(detail.stations),
             filter: Some(Filter(json!([
                 "all",
                 ["==", "class", "railway"],
@@ -1320,12 +1421,14 @@ fn build(palette: &Palette, hillshade: Option<String>, contours: Option<String>)
         StyleLayer::Symbol {
             source: Some(SOURCE.into()),
             source_layer: "mountain_peak".into(),
-            minzoom: None,
+            minzoom: Some(detail.peaks),
             filter: Some(Filter(json!(["in", "class", "peak", "volcano"]))),
             layout: Layout {
                 icon_image: Some(json!("peak")),
                 text_field: Some(json!([
                     "case",
+                    ["<", ["zoom"], detail.peak_heights],
+                    ["get", "name"],
                     ["!has", "ele"],
                     ["get", "name"],
                     ["!has", "name"],
@@ -1351,10 +1454,10 @@ fn build(palette: &Palette, hillshade: Option<String>, contours: Option<String>)
         StyleLayer::Symbol {
             source: Some(SOURCE.into()),
             source_layer: "place".into(),
-            minzoom: None,
+            minzoom: Some(detail.regions),
             filter: Some(Filter(json!(["==", "class", "state"]))),
             layout: Layout {
-                text_field: Some(json!(["get", "name"])),
+                text_field: Some(place_name(detail.local_names)),
                 text_size: Some(linear_zoom_interpolation(&[(3.0, 11.0), (7.0, 16.0)])),
                 ..Default::default()
             },
@@ -1372,7 +1475,7 @@ fn build(palette: &Palette, hillshade: Option<String>, contours: Option<String>)
             minzoom: None,
             filter: Some(Filter(json!(["in", "class", "city", "town", "village"]))),
             layout: Layout {
-                text_field: Some(json!(["get", "name"])),
+                text_field: Some(place_name(detail.local_names)),
                 text_size: Some(settlement_text_size()),
                 // Keeps villages from packing edge to edge, the curve being Protomaps' own.
                 text_padding: Some(linear_zoom_interpolation(&[
@@ -1840,6 +1943,90 @@ mod tests {
 
         assert_eq!(border(0), 1);
         assert_eq!(border(1), 0);
+    }
+
+    fn quiet() -> Style {
+        Waymark::new(Palette::light())
+            .detail(Detail::quiet())
+            .build()
+    }
+
+    #[test]
+    fn quiet_detail_names_regions_only_from_up_close() {
+        let region = json!({"class": "state", "name": "Dolnośląskie"});
+
+        assert!(labels(&quiet(), "place", region.clone(), 4).is_empty());
+        assert_eq!(labels(&quiet(), "place", region, 5), ["Dolnośląskie"]);
+    }
+
+    #[test]
+    fn quiet_detail_names_places_in_english_from_afar() {
+        let city = json!({"class": "city", "name": "Wrocław", "name:en": "Wroclaw"});
+        let village = json!({"class": "village", "name": "Wilkszyn"});
+
+        assert_eq!(labels(&quiet(), "place", city.clone(), 5), ["Wroclaw"]);
+        assert_eq!(labels(&quiet(), "place", city, 6), ["Wrocław"]);
+        assert_eq!(labels(&quiet(), "place", village, 5), ["Wilkszyn"]);
+    }
+
+    #[test]
+    fn quiet_detail_draws_thinner_borders_from_afar() {
+        let border = json!({"admin_level": 2, "maritime": 0});
+
+        assert_eq!(line_widths(&quiet(), "boundary", border.clone(), 3), [1.0]);
+        assert_eq!(line_widths(&quiet(), "boundary", border, 6), [2.0]);
+    }
+
+    #[test]
+    fn quiet_detail_shows_peaks_and_then_their_heights_only_from_up_close() {
+        let peak = json!({"class": "peak", "name": "Śnieżka", "ele": 1603});
+
+        assert!(symbols(&quiet(), "mountain_peak", peak.clone(), 9).is_empty());
+        assert_eq!(
+            labels(&quiet(), "mountain_peak", peak.clone(), 10),
+            ["Śnieżka"]
+        );
+        assert_eq!(
+            labels(&quiet(), "mountain_peak", peak, 12),
+            ["Śnieżka\n1603 m"]
+        );
+    }
+
+    #[test]
+    fn quiet_detail_shows_neighbourhoods_stations_and_exits_only_from_up_close() {
+        let features = [
+            ("place", json!({"class": "suburb", "name": "Biskupin"}), 13),
+            (
+                "poi",
+                json!({"class": "railway", "subclass": "station", "name": "Wrocław Główny"}),
+                12,
+            ),
+            (
+                "transportation_name",
+                json!({"subclass": "junction", "name": "Wrocław Południe"}),
+                13,
+            ),
+        ];
+
+        for (source, properties, zoom) in features {
+            assert!(symbols(&quiet(), source, properties.clone(), zoom - 1).is_empty());
+            assert!(!symbols(&quiet(), source, properties, zoom).is_empty());
+        }
+    }
+
+    #[test]
+    fn quiet_detail_draws_paths_and_tram_lines_only_from_up_close() {
+        let lines = [
+            json!({"class": "path"}),
+            json!({"class": "track", "brunnel": "bridge"}),
+            json!({"class": "path", "brunnel": "tunnel"}),
+            json!({"class": "transit"}),
+        ];
+
+        for line in lines {
+            assert!(line_widths(&quiet(), "transportation", line.clone(), 14).is_empty());
+            assert!(!line_widths(&quiet(), "transportation", line, 15).is_empty());
+        }
     }
 
     /// Each class of road grows, or at least does not shrink, as the map zooms in.

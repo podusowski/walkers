@@ -80,7 +80,7 @@ pub use render::{
 };
 pub use style::Style;
 #[cfg(feature = "vector")]
-pub use style::waymark::{Palette, Waymark};
+pub use style::waymark::{Detail, Palette, Waymark};
 #[cfg(feature = "vector")]
 pub use style::{
     Color, Dasharray, Filter, Float, IconGeometry, IconShape, Layout, Paint, SourceLayer,

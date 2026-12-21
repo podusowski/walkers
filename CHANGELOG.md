@@ -10,6 +10,10 @@ playground and can change or break at any time without an entry here.
 * New `Palette::soft_light()` and `Palette::soft_dark()`, faded versions of `Palette::light()` and
   `Palette::dark()`, so that what is drawn over the map stands out.
 * `Waymark` no longer draws country borders at sea.
+* New `Detail`, from which zoom level a `Waymark` draws what crowds the map from afar: region
+  names, local rather than English names, full-width borders, neighbourhoods, peaks and their
+  heights, stations, motorway exits, paths and tram lines. `Detail::full()` is the default and
+  draws as before. `Detail::quiet()` leaves more out. Set with `Waymark::detail`.
 * The mouse wheel over something beside the map, such as a side panel, no longer zooms or pans
   the map.
 
