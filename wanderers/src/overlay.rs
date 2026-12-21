@@ -1,5 +1,5 @@
-//! The journal's places and the trips the photos tell of, as map data which every basemap's style
-//! draws over the map.
+//! The places of the journal's journeys, and the journeys guessed from the photos, as map data which
+//! every basemap's style draws over the map.
 
 use std::f32::consts::{FRAC_PI_2, TAU};
 
@@ -10,28 +10,29 @@ use walkers::{
     Position, Source, SourceData, Style, StyleLayer, StyledSources, json,
 };
 
-use crate::journal::Place;
-use crate::trips::Trip;
+use crate::basemaps::Tone;
+use crate::guesses::Guess;
+use crate::journal::Journey;
 
 /// Name of the source, and of its only layer.
 const PLACES: &str = "places";
 
 /// Names of the icons, kept apart from those of the basemaps' styles.
 const PLACE: &str = "journal_place";
-const TRIP: &str = "journal_trip";
-const HIGHLIGHTED_TRIP: &str = "journal_highlighted_trip";
+const GUESS: &str = "journal_guess";
+const HIGHLIGHTED_GUESS: &str = "journal_highlighted_guess";
 const PENDING: &str = "journal_pending";
 const HIGHLIGHTED: &str = "journal_highlighted";
 
-/// The places, the trips not in the journal yet, and the new place being added, as features.
+/// The places of the journeys, those of the new journey being added, and the guesses, as features.
 /// Clones share them.
 #[derive(Clone)]
-pub struct Places {
+pub struct Overlay {
     source: MemorySource,
     tone: Tone,
 }
 
-impl Default for Places {
+impl Default for Overlay {
     fn default() -> Self {
         Self {
             source: MemorySource::new(Vec::new()),
@@ -40,49 +41,47 @@ impl Default for Places {
     }
 }
 
-/// How light a basemap is.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Tone {
-    Light,
-    Dark,
-}
-
-impl Places {
-    /// Draw `places` and `trips` from now on, and the new place being added at `pending`. The
-    /// `highlighted` ones stand out.
-    /// Returns whether that is not what was drawn already.
-    pub fn show(
+impl Overlay {
+    /// Draw the places of `journeys`, those of the new journey being added, `pending`, and
+    /// `guesses` from now on. The `highlighted` ones stand out, and so do all the places of a
+    /// highlighted journey. Returns whether that is not what was drawn already.
+    pub fn set(
         &self,
-        places: &[Place],
-        trips: &[Trip],
-        pending: Option<Position>,
+        journeys: &[&Journey],
+        pending: Option<&Journey>,
+        guesses: &[Guess],
         highlighted: &[Marker],
     ) -> bool {
-        let trips = trips.iter().enumerate().map(|(index, trip)| {
-            let mut feature = Feature::new(trip.position).with_property("trip", index);
-            if let Some(name) = &trip.name {
+        let guesses = guesses.iter().enumerate().map(|(index, guess)| {
+            let mut feature = Feature::new(guess.position).with_property("guess", index);
+            if let Some(name) = &guess.name {
                 feature = feature.with_property("name", name.as_str());
             }
-            if highlighted.contains(&Marker::Trip(index)) {
+            if highlighted.contains(&Marker::Guess(index)) {
                 feature = feature.with_property("highlighted", true);
             }
             feature
         });
-        let features = places
-            .iter()
-            .map(|place| {
+        let places = journeys.iter().flat_map(|journey| {
+            let whole = highlighted.contains(&Marker::Journey(journey.id));
+            journey.places.iter().map(move |place| {
                 let feature = Feature::new(place.position)
                     .with_property("id", place.id.to_string())
-                    .with_property("name", place.name.as_str());
-                if highlighted.contains(&Marker::Place(place.id)) {
+                    .with_property("name", journey.name_of(place));
+                if whole || highlighted.contains(&Marker::Place(place.id)) {
                     feature.with_property("highlighted", true)
                 } else {
                     feature
                 }
             })
-            .chain(trips)
-            .chain(pending.map(|position| Feature::new(position).with_property("pending", true)))
-            .collect();
+        });
+        let pending = pending.into_iter().flat_map(|journey| {
+            journey
+                .places
+                .iter()
+                .map(|place| Feature::new(place.position).with_property("pending", true))
+        });
+        let features = places.chain(guesses).chain(pending).collect();
         let layers = vec![FeatureLayer::new(PLACES, features)];
 
         // Set only when it changed, as new data has the basemaps index it again.
@@ -111,18 +110,21 @@ impl Places {
     }
 }
 
-/// What is drawn on the map, and can be clicked.
+/// What can be picked, on the map or in the panel.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Marker {
+    /// A journey of the journal, by its id.
+    Journey(Uuid),
+
     /// A place of the journal, by its id.
     Place(Uuid),
 
-    /// A trip the photos tell of, by its place among them.
-    Trip(usize),
+    /// A journey guessed from the photos, by its place among them.
+    Guess(usize),
 }
 
-/// The topmost marker which `basemap` draws at `position`, with the map at `zoom`. The place being
-/// added has none.
+/// The topmost place or guess which `basemap` draws at `position`, with the map at `zoom`. The
+/// places of the journey being added are not.
 pub fn at(basemap: &mut StyledSources, position: Position, zoom: f64) -> Option<Marker> {
     basemap
         .features_at(position, zoom)
@@ -130,20 +132,20 @@ pub fn at(basemap: &mut StyledSources, position: Position, zoom: f64) -> Option<
         .filter(|found| found.source == PLACES)
         .find_map(|found| {
             let properties = &found.feature.properties;
-            if let Some(index) = properties.get("trip") {
-                return Some(Marker::Trip(index.as_u64()? as usize));
+            if let Some(index) = properties.get("guess") {
+                return Some(Marker::Guess(index.as_u64()? as usize));
             }
             let id = Uuid::parse_str(properties.get("id")?.as_str()?).ok()?;
             Some(Marker::Place(id))
         })
 }
 
-/// Colors of the names, as the journal panel shows the same places and trips.
+/// Colors of the names, as the journal panel shows the same places and guesses.
 struct Ink {
     /// A place's name: on a dark basemap, in the panel's strong text.
     place: Color,
-    /// A trip's name, at half the opacity of a place's, as in the panel.
-    trip: Color,
+    /// A guess's name, at half the opacity of a place's, as in the panel.
+    guess: Color,
     /// Around a name, in the basemap's own background.
     halo: Color,
 }
@@ -156,7 +158,7 @@ impl Ink {
         };
         Self {
             place: color_of(place),
-            trip: color_of(place.gamma_multiply(0.5)),
+            guess: color_of(place.gamma_multiply(0.5)),
             halo,
         }
     }
@@ -171,14 +173,14 @@ fn color_of(color: Color32) -> Color {
 /// the pins, and placed after all of them, so that a pin stays when its name does not fit.
 fn layers(ink: &Ink) -> Vec<StyleLayer> {
     vec![
-        // names of the trips not in the journal yet, beside the heads of their pins
+        // names of the guesses, beside the heads of their pins
         StyleLayer::Symbol {
             source: Some(PLACES.into()),
             source_layer: PLACES.into(),
             minzoom: None,
             filter: Some(Filter(json!([
                 "all",
-                ["has", "trip"],
+                ["has", "guess"],
                 ["!has", "highlighted"]
             ]))),
             layout: Layout {
@@ -189,7 +191,7 @@ fn layers(ink: &Ink) -> Vec<StyleLayer> {
                 ..Default::default()
             },
             paint: Some(Paint {
-                text_color: Some(ink.trip.clone()),
+                text_color: Some(ink.guess.clone()),
                 text_halo_color: Some(ink.halo.clone()),
                 text_halo_width: Some(Float(json!(1.6))),
                 ..Default::default()
@@ -202,7 +204,7 @@ fn layers(ink: &Ink) -> Vec<StyleLayer> {
             minzoom: None,
             filter: Some(Filter(json!([
                 "all",
-                ["!has", "trip"],
+                ["!has", "guess"],
                 ["!has", "pending"],
                 ["!has", "highlighted"]
             ]))),
@@ -220,14 +222,14 @@ fn layers(ink: &Ink) -> Vec<StyleLayer> {
                 ..Default::default()
             }),
         },
-        // the name of the highlighted trip, placed before the other names
+        // the name of the highlighted guess, placed before the other names
         StyleLayer::Symbol {
             source: Some(PLACES.into()),
             source_layer: PLACES.into(),
             minzoom: None,
             filter: Some(Filter(json!([
                 "all",
-                ["has", "trip"],
+                ["has", "guess"],
                 ["has", "highlighted"]
             ]))),
             layout: Layout {
@@ -238,7 +240,7 @@ fn layers(ink: &Ink) -> Vec<StyleLayer> {
                 ..Default::default()
             },
             paint: Some(Paint {
-                text_color: Some(ink.trip.clone()),
+                text_color: Some(ink.guess.clone()),
                 text_halo_color: Some(ink.halo.clone()),
                 text_halo_width: Some(Float(json!(1.6))),
                 ..Default::default()
@@ -251,7 +253,7 @@ fn layers(ink: &Ink) -> Vec<StyleLayer> {
             minzoom: None,
             filter: Some(Filter(json!([
                 "all",
-                ["!has", "trip"],
+                ["!has", "guess"],
                 ["has", "highlighted"]
             ]))),
             layout: Layout {
@@ -268,18 +270,18 @@ fn layers(ink: &Ink) -> Vec<StyleLayer> {
                 ..Default::default()
             }),
         },
-        // a pin on each trip not in the journal yet
+        // a pin on each guess
         StyleLayer::Symbol {
             source: Some(PLACES.into()),
             source_layer: PLACES.into(),
             minzoom: None,
             filter: Some(Filter(json!([
                 "all",
-                ["has", "trip"],
+                ["has", "guess"],
                 ["!has", "highlighted"]
             ]))),
             layout: Layout {
-                icon_image: Some(json!(TRIP)),
+                icon_image: Some(json!(GUESS)),
                 ..Default::default()
             },
             paint: None,
@@ -291,7 +293,7 @@ fn layers(ink: &Ink) -> Vec<StyleLayer> {
             minzoom: None,
             filter: Some(Filter(json!([
                 "all",
-                ["!has", "trip"],
+                ["!has", "guess"],
                 ["!has", "pending"],
                 ["!has", "highlighted"]
             ]))),
@@ -301,18 +303,18 @@ fn layers(ink: &Ink) -> Vec<StyleLayer> {
             },
             paint: None,
         },
-        // the highlighted trip's pin, placed before the other pins
+        // the highlighted guess's pin, placed before the other pins
         StyleLayer::Symbol {
             source: Some(PLACES.into()),
             source_layer: PLACES.into(),
             minzoom: None,
             filter: Some(Filter(json!([
                 "all",
-                ["has", "trip"],
+                ["has", "guess"],
                 ["has", "highlighted"]
             ]))),
             layout: Layout {
-                icon_image: Some(json!(HIGHLIGHTED_TRIP)),
+                icon_image: Some(json!(HIGHLIGHTED_GUESS)),
                 ..Default::default()
             },
             paint: None,
@@ -324,7 +326,7 @@ fn layers(ink: &Ink) -> Vec<StyleLayer> {
             minzoom: None,
             filter: Some(Filter(json!([
                 "all",
-                ["!has", "trip"],
+                ["!has", "guess"],
                 ["has", "highlighted"]
             ]))),
             layout: Layout {
@@ -360,8 +362,8 @@ const BIGGER: f32 = 1.35;
 fn icons() -> [(String, Vec<IconShape>); 5] {
     [
         (PLACE.to_owned(), pin(1.0, "#d7263d")),
-        (TRIP.to_owned(), hollow_pin(1.0, "#d7263d")),
-        (HIGHLIGHTED_TRIP.to_owned(), hollow_pin(BIGGER, "#d7263d")),
+        (GUESS.to_owned(), hollow_pin(1.0, "#d7263d")),
+        (HIGHLIGHTED_GUESS.to_owned(), hollow_pin(BIGGER, "#d7263d")),
         (HIGHLIGHTED.to_owned(), pin(BIGGER, "#d7263d")),
         (PENDING.to_owned(), pin(1.0, "#e06c00")),
     ]
@@ -433,10 +435,26 @@ mod tests {
     use walkers::{Value, lon_lat};
 
     use super::*;
+    use crate::journal::Place;
+
+    /// A journey called `name`, with a place of no name of its own at `position`.
+    fn journey(name: &str, position: Position) -> Journey {
+        let mut journey = Journey::new(name);
+        journey.places.push(Place::new(position));
+        journey
+    }
+
+    fn rynek() -> Journey {
+        journey("Rynek", lon_lat(17.0321, 51.1101))
+    }
+
+    fn sniezka() -> Journey {
+        journey("Śnieżka", lon_lat(15.7400, 50.7360))
+    }
 
     /// The features drawn, as their properties.
-    fn shown(places: &Places) -> Vec<Vec<(String, Value)>> {
-        let SourceData::Features(layers) = &*places.source.data() else {
+    fn shown(overlay: &Overlay) -> Vec<Vec<(String, Value)>> {
+        let SourceData::Features(layers) = &*overlay.source.data() else {
             panic!("no features");
         };
         assert_eq!(layers.len(), 1);
@@ -453,66 +471,89 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    fn a_place_is_shown_with_its_id_and_name() {
-        let places = Places::default();
-        let rynek = Place::new(lon_lat(17.0321, 51.1101), "Rynek");
+    fn highlighted(shown: &[(String, Value)]) -> bool {
+        shown.contains(&("highlighted".to_owned(), Value::from(true)))
+    }
 
-        places.show(std::slice::from_ref(&rynek), &[], None, &[]);
+    #[test]
+    fn a_place_is_shown_with_its_id_and_the_journeys_name() {
+        let overlay = Overlay::default();
+        let rynek = rynek();
+
+        overlay.set(&[&rynek], None, &[], &[]);
 
         assert_eq!(
-            shown(&places),
+            shown(&overlay),
             [[
-                ("id".to_owned(), Value::from(rynek.id.to_string())),
+                ("id".to_owned(), Value::from(rynek.places[0].id.to_string())),
                 ("name".to_owned(), Value::from("Rynek")),
             ]]
         );
     }
 
     #[test]
-    fn the_place_being_added_is_shown_after_the_others() {
-        let places = Places::default();
-        let rynek = Place::new(lon_lat(17.0321, 51.1101), "Rynek");
+    fn a_place_with_a_name_of_its_own_is_shown_with_it() {
+        let overlay = Overlay::default();
+        let mut tatry = journey("Tatry", lon_lat(20.07, 49.20));
+        tatry.places[0].name = "Morskie Oko".to_owned();
 
-        places.show(&[rynek], &[], Some(lon_lat(17.0, 51.0)), &[]);
+        overlay.set(&[&tatry], None, &[], &[]);
 
-        let shown = shown(&places);
+        assert!(shown(&overlay)[0].contains(&("name".to_owned(), Value::from("Morskie Oko"))));
+    }
+
+    #[test]
+    fn the_journey_being_added_is_shown_after_the_others() {
+        let overlay = Overlay::default();
+
+        overlay.set(&[&rynek()], Some(&sniezka()), &[], &[]);
+
+        let shown = shown(&overlay);
         assert_eq!(shown.len(), 2);
         assert_eq!(shown[1], [("pending".to_owned(), Value::from(true))]);
     }
 
     #[test]
     fn a_highlighted_place_is_marked_so() {
-        let places = Places::default();
-        let rynek = Place::new(lon_lat(17.0321, 51.1101), "Rynek");
-        let sniezka = Place::new(lon_lat(15.7400, 50.7360), "Śnieżka");
+        let overlay = Overlay::default();
+        let (rynek, sniezka) = (rynek(), sniezka());
 
-        places.show(
-            &[rynek.clone(), sniezka],
-            &[],
+        overlay.set(
+            &[&rynek, &sniezka],
             None,
-            &[Marker::Place(rynek.id)],
+            &[],
+            &[Marker::Place(rynek.places[0].id)],
         );
 
-        let shown = shown(&places);
-        assert!(shown[0].contains(&("highlighted".to_owned(), Value::from(true))));
-        assert!(!shown[1].iter().any(|(key, _)| key == "highlighted"));
+        let shown = shown(&overlay);
+        assert!(highlighted(&shown[0]));
+        assert!(!highlighted(&shown[1]));
+    }
+
+    #[test]
+    fn all_the_places_of_a_highlighted_journey_are_marked_so() {
+        let overlay = Overlay::default();
+        let mut tatry = journey("Tatry", lon_lat(20.07, 49.20));
+        tatry.places.push(Place::new(lon_lat(19.95, 49.30)));
+
+        overlay.set(&[&rynek(), &tatry], None, &[], &[Marker::Journey(tatry.id)]);
+
+        let shown = shown(&overlay);
+        assert!(!highlighted(&shown[0]));
+        assert!(highlighted(&shown[1]));
+        assert!(highlighted(&shown[2]));
     }
 
     #[test]
     fn a_highlighted_place_is_found_too() {
-        let places = Places::default();
-        let rynek = Place::new(lon_lat(17.0321, 51.1101), "Rynek");
-        places.show(
-            std::slice::from_ref(&rynek),
-            &[],
-            None,
-            &[Marker::Place(rynek.id)],
-        );
+        let overlay = Overlay::default();
+        let rynek = rynek();
+        let place = rynek.places[0].id;
+        overlay.set(&[&rynek], None, &[], &[Marker::Place(place)]);
 
         assert_eq!(
-            at(&mut drawn(&places), rynek.position, 16.0),
-            Some(Marker::Place(rynek.id))
+            at(&mut drawn(&overlay), rynek.places[0].position, 16.0),
+            Some(Marker::Place(place))
         );
     }
 
@@ -529,44 +570,44 @@ mod tests {
     }
 
     #[test]
-    fn a_trip_is_named_at_half_the_opacity_of_a_place_as_in_the_panel() {
+    fn a_guess_is_named_at_half_the_opacity_of_a_place_as_in_the_panel() {
         let ink = Ink::new(Tone::Dark, &Visuals::dark());
 
-        assert_eq!(ink.trip.0, json!("#ffffff80"));
+        assert_eq!(ink.guess.0, json!("#ffffff80"));
     }
 
-    /// Places drawn over nothing.
-    fn drawn(places: &Places) -> StyledSources {
-        places.over(Style::default(), &egui::Context::default())
+    /// The overlay, drawn over nothing.
+    fn drawn(overlay: &Overlay) -> StyledSources {
+        overlay.over(Style::default(), &egui::Context::default())
     }
 
     #[test]
     fn a_place_is_found_where_it_is_drawn() {
-        let places = Places::default();
-        let rynek = Place::new(lon_lat(17.0321, 51.1101), "Rynek");
-        places.show(std::slice::from_ref(&rynek), &[], None, &[]);
+        let overlay = Overlay::default();
+        let rynek = rynek();
+        overlay.set(&[&rynek], None, &[], &[]);
 
         assert_eq!(
-            at(&mut drawn(&places), rynek.position, 16.0),
-            Some(Marker::Place(rynek.id))
+            at(&mut drawn(&overlay), rynek.places[0].position, 16.0),
+            Some(Marker::Place(rynek.places[0].id))
         );
-        assert_eq!(at(&mut drawn(&places), lon_lat(17.0, 51.0), 16.0), None);
+        assert_eq!(at(&mut drawn(&overlay), lon_lat(17.0, 51.0), 16.0), None);
     }
 
     /// It is not in the journal yet, so there is nothing to open.
     #[test]
-    fn the_place_being_added_is_not_found() {
-        let places = Places::default();
-        places.show(&[], &[], Some(lon_lat(17.0321, 51.1101)), &[]);
+    fn the_journey_being_added_is_not_found() {
+        let overlay = Overlay::default();
+        overlay.set(&[], Some(&rynek()), &[], &[]);
 
         assert_eq!(
-            at(&mut drawn(&places), lon_lat(17.0321, 51.1101), 16.0),
+            at(&mut drawn(&overlay), lon_lat(17.0321, 51.1101), 16.0),
             None
         );
     }
 
-    fn tatry() -> Trip {
-        Trip {
+    fn tatry() -> Guess {
+        Guess {
             photos: vec!["2025/Tatry/1.jpg".to_owned()],
             position: lon_lat(20.07, 49.20),
             first: "2025-07-12T10:00:00".parse().unwrap(),
@@ -576,58 +617,51 @@ mod tests {
     }
 
     #[test]
-    fn a_trip_is_shown_with_its_name_after_the_places() {
-        let places = Places::default();
-        let rynek = Place::new(lon_lat(17.0321, 51.1101), "Rynek");
+    fn a_guess_is_shown_with_its_name_after_the_places() {
+        let overlay = Overlay::default();
 
-        places.show(&[rynek], &[tatry()], None, &[]);
+        overlay.set(&[&rynek()], None, &[tatry()], &[]);
 
-        let shown = shown(&places);
+        let shown = shown(&overlay);
         assert_eq!(shown.len(), 2);
         assert_eq!(
             shown[1],
             [
+                ("guess".to_owned(), Value::from(0)),
                 ("name".to_owned(), Value::from("Tatry")),
-                ("trip".to_owned(), Value::from(0)),
             ]
         );
     }
 
     #[test]
-    fn a_trip_is_found_by_its_place_among_the_trips() {
-        let places = Places::default();
-        let rynek = Place::new(lon_lat(17.0321, 51.1101), "Rynek");
-        places.show(&[rynek], &[tatry()], None, &[]);
+    fn a_guess_is_found_by_its_place_among_the_guesses() {
+        let overlay = Overlay::default();
+        overlay.set(&[&rynek()], None, &[tatry()], &[]);
 
         assert_eq!(
-            at(&mut drawn(&places), tatry().position, 16.0),
-            Some(Marker::Trip(0))
+            at(&mut drawn(&overlay), tatry().position, 16.0),
+            Some(Marker::Guess(0))
         );
     }
 
     #[test]
-    fn a_highlighted_trip_is_marked_so() {
-        let places = Places::default();
+    fn a_highlighted_guess_is_marked_so() {
+        let overlay = Overlay::default();
 
-        places.show(&[], &[tatry(), tatry()], None, &[Marker::Trip(1)]);
+        overlay.set(&[], None, &[tatry(), tatry()], &[Marker::Guess(1)]);
 
-        let shown = shown(&places);
-        assert!(!shown[0].iter().any(|(key, _)| key == "highlighted"));
-        assert!(shown[1].contains(&("highlighted".to_owned(), Value::from(true))));
+        let shown = shown(&overlay);
+        assert!(!highlighted(&shown[0]));
+        assert!(highlighted(&shown[1]));
     }
 
     #[test]
     fn only_what_differs_from_what_is_drawn_is_a_change() {
-        let places = Places::default();
-        let rynek = Place::new(lon_lat(17.0321, 51.1101), "Rynek");
+        let overlay = Overlay::default();
+        let rynek = rynek();
 
-        assert!(places.show(std::slice::from_ref(&rynek), &[], None, &[]));
-        assert!(!places.show(std::slice::from_ref(&rynek), &[], None, &[]));
-        assert!(places.show(
-            std::slice::from_ref(&rynek),
-            &[],
-            None,
-            &[Marker::Place(rynek.id)]
-        ));
+        assert!(overlay.set(&[&rynek], None, &[], &[]));
+        assert!(!overlay.set(&[&rynek], None, &[], &[]));
+        assert!(overlay.set(&[&rynek], None, &[], &[Marker::Journey(rynek.id)]));
     }
 }

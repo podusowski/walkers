@@ -9,7 +9,7 @@ use walkers::{
 };
 use walkers_extras::pmtiles_files;
 
-use crate::places::{Places, Tone};
+use crate::overlay::Overlay;
 
 /// What OpenFreeMap's tiles are called in the styles drawing them.
 const OPENMAPTILES: &str = "openmaptiles";
@@ -17,13 +17,20 @@ const OPENMAPTILES: &str = "openmaptiles";
 /// What Protomaps' tiles are called in the styles drawing them.
 const PROTOMAPS: &str = "protomaps";
 
-type Build = Box<dyn Fn(&egui::Context, &Places) -> StyledSources>;
+type Build = Box<dyn Fn(&egui::Context, &Overlay) -> StyledSources>;
+
+/// How light a basemap is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Tone {
+    Light,
+    Dark,
+}
 
 /// Basemaps to choose from, each a style drawn from its sources, with the places over it. Each is
 /// built when first needed, and kept from then on.
 pub struct Basemaps {
     egui_ctx: egui::Context,
-    places: Places,
+    overlay: Overlay,
     available: Vec<Basemap>,
     selected: usize,
 }
@@ -38,10 +45,10 @@ struct Basemap {
 }
 
 impl Basemaps {
-    fn new(egui_ctx: egui::Context, places: Places) -> Self {
+    fn new(egui_ctx: egui::Context, overlay: Overlay) -> Self {
         Self {
             egui_ctx,
-            places,
+            overlay,
             available: Vec::new(),
             selected: 0,
         }
@@ -52,7 +59,7 @@ impl Basemaps {
         &mut self,
         name: impl Into<String>,
         tone: Tone,
-        build: impl Fn(&egui::Context, &Places) -> StyledSources + 'static,
+        build: impl Fn(&egui::Context, &Overlay) -> StyledSources + 'static,
     ) {
         self.available.push(Basemap {
             name: name.into(),
@@ -78,6 +85,13 @@ impl Basemaps {
         self.selected
     }
 
+    /// Of the selected one.
+    pub fn tone(&self) -> Tone {
+        self.available
+            .get(self.selected)
+            .map_or(Tone::Dark, |basemap| basemap.tone)
+    }
+
     pub fn select(&mut self, index: usize) {
         if index < self.available.len() {
             self.selected = index;
@@ -89,7 +103,7 @@ impl Basemaps {
         let basemap = self.available.get_mut(index)?;
         Some(
             basemap.built.get_or_insert_with(|| {
-                (basemap.build)(&self.egui_ctx, &self.places.on(basemap.tone))
+                (basemap.build)(&self.egui_ctx, &self.overlay.on(basemap.tone))
             }),
         )
     }
@@ -126,30 +140,30 @@ fn cache_dir() -> Option<PathBuf> {
 /// Maps the places can be drawn on top of, Walkers' own styles first, and OpenFreeMap in
 /// Waymark's soft dark colors with relief selected. PMTiles only show up when there is a file for
 /// them, and Mapbox only when an access token was given at compile time.
-pub fn basemaps(egui_ctx: egui::Context, places: Places) -> Basemaps {
-    let mut basemaps = Basemaps::new(egui_ctx, places);
+pub fn basemaps(egui_ctx: egui::Context, overlay: Overlay) -> Basemaps {
+    let mut basemaps = Basemaps::new(egui_ctx, overlay);
 
     basemaps.add(
         "OpenFreeMap with relief (dark)",
         Tone::Dark,
-        |ctx, places| relief(Palette::soft_dark(), ctx, places),
+        |ctx, overlay| relief(Palette::soft_dark(), ctx, overlay),
     );
     basemaps.add(
         "OpenFreeMap with relief (light)",
         Tone::Light,
-        |ctx, places| relief(Palette::soft_light(), ctx, places),
+        |ctx, overlay| relief(Palette::soft_light(), ctx, overlay),
     );
-    basemaps.add("OpenFreeMap (dark)", Tone::Dark, |ctx, places| {
+    basemaps.add("OpenFreeMap (dark)", Tone::Dark, |ctx, overlay| {
         let style = Waymark::new(Palette::soft_dark())
             .detail(Detail::quiet())
             .build();
-        http(OPENMAPTILES, sources::OpenFreeMap, style, ctx, places)
+        http(OPENMAPTILES, sources::OpenFreeMap, style, ctx, overlay)
     });
-    basemaps.add("OpenFreeMap (light)", Tone::Light, |ctx, places| {
+    basemaps.add("OpenFreeMap (light)", Tone::Light, |ctx, overlay| {
         let style = Waymark::new(Palette::soft_light())
             .detail(Detail::quiet())
             .build();
-        http(OPENMAPTILES, sources::OpenFreeMap, style, ctx, places)
+        http(OPENMAPTILES, sources::OpenFreeMap, style, ctx, overlay)
     });
     basemaps.add(
         "OpenFreeMap over Geoportal",
@@ -179,27 +193,27 @@ pub fn basemaps(egui_ctx: egui::Context, places: Places) -> Basemaps {
         ],
     );
 
-    basemaps.add("OpenFreeMap (bright)", Tone::Light, |ctx, places| {
+    basemaps.add("OpenFreeMap (bright)", Tone::Light, |ctx, overlay| {
         let style = Style::openfreemap_bright();
-        http(OPENMAPTILES, sources::OpenFreeMap, style, ctx, places)
+        http(OPENMAPTILES, sources::OpenFreeMap, style, ctx, overlay)
     });
-    basemaps.add("OpenStreetMap", Tone::Light, |ctx, places| {
-        raster(sources::OpenStreetMap, ctx, places)
+    basemaps.add("OpenStreetMap", Tone::Light, |ctx, overlay| {
+        raster(sources::OpenStreetMap, ctx, overlay)
     });
     basemaps.add(
         "OpenStreetMap with Geoportal",
         Tone::Light,
         openstreetmap_with_geoportal,
     );
-    basemaps.add("OpenTopoMap", Tone::Light, |ctx, places| {
+    basemaps.add("OpenTopoMap", Tone::Light, |ctx, overlay| {
         raster(
             sources::OpenTopoMap(sources::OpenTopoServer::A),
             ctx,
-            places,
+            overlay,
         )
     });
-    basemaps.add("Geoportal", Tone::Dark, |ctx, places| {
-        raster(sources::Geoportal, ctx, places)
+    basemaps.add("Geoportal", Tone::Dark, |ctx, overlay| {
+        raster(sources::Geoportal, ctx, overlay)
     });
 
     add_mapbox_basemaps(&mut basemaps);
@@ -244,7 +258,7 @@ pub fn basemaps(egui_ctx: egui::Context, places: Places) -> Basemaps {
         basemaps.add(
             format!("{name} with Geoportal (Protomaps dark)"),
             Tone::Dark,
-            move |ctx, places| pmtiles_with_geoportal(&path, ctx, places),
+            move |ctx, overlay| pmtiles_with_geoportal(&path, ctx, overlay),
         );
     }
 
@@ -261,8 +275,8 @@ fn add_pmtiles_basemaps(basemaps: &mut Basemaps, files: &[PathBuf], styles: &[Na
 
         for &(shade, source, tone, style) in styles {
             let path = path.to_owned();
-            basemaps.add(format!("{name} ({shade})"), tone, move |ctx, places| {
-                pmtiles(&path, source, style(), ctx, places)
+            basemaps.add(format!("{name} ({shade})"), tone, move |ctx, overlay| {
+                pmtiles(&path, source, style(), ctx, overlay)
             });
         }
     }
@@ -274,9 +288,9 @@ fn http(
     source: impl sources::TileUrls + Send + Sync + 'static,
     style: Style,
     egui_ctx: &egui::Context,
-    places: &Places,
+    overlay: &Overlay,
 ) -> StyledSources {
-    places
+    overlay
         .over(style, egui_ctx)
         .with_tiled_source(name, fetched(source, egui_ctx))
 }
@@ -285,13 +299,13 @@ fn http(
 fn raster(
     source: impl sources::TileUrls + Send + Sync + 'static,
     egui_ctx: &egui::Context,
-    places: &Places,
+    overlay: &Overlay,
 ) -> StyledSources {
     let style = Style {
         layers: vec![raster_layer("tiles", 1.0)],
         ..Default::default()
     };
-    http("tiles", source, style, egui_ctx, places)
+    http("tiles", source, style, egui_ctx, overlay)
 }
 
 /// Tiles of a tile server, fetched with [`http_options`].
@@ -308,10 +322,12 @@ fn pmtiles(
     name: &str,
     style: Style,
     egui_ctx: &egui::Context,
-    places: &Places,
+    overlay: &Overlay,
 ) -> StyledSources {
     let source = PmTilesSource::new(path, egui_ctx.to_owned());
-    places.over(style, egui_ctx).with_tiled_source(name, source)
+    overlay
+        .over(style, egui_ctx)
+        .with_tiled_source(name, source)
 }
 
 /// Draws the raster tiles of `source`, `opacity` of them showing.
@@ -326,26 +342,26 @@ fn raster_layer(source: &str, opacity: f32) -> StyleLayer {
 }
 
 /// OpenStreetMap, with Geoportal's aerial photos faintly over it.
-fn openstreetmap_with_geoportal(egui_ctx: &egui::Context, places: &Places) -> StyledSources {
+fn openstreetmap_with_geoportal(egui_ctx: &egui::Context, overlay: &Overlay) -> StyledSources {
     let style = Style {
         layers: vec![raster_layer("osm", 1.0), raster_layer("geoportal", 0.25)],
         ..Default::default()
     };
 
-    places
+    overlay
         .over(style, egui_ctx)
         .with_tiled_source("osm", fetched(sources::OpenStreetMap, egui_ctx))
         .with_tiled_source("geoportal", fetched(sources::Geoportal, egui_ctx))
 }
 
 /// Geoportal's aerial photos, with OpenFreeMap's roads, buildings and labels over them.
-fn openfreemap_over_geoportal(egui_ctx: &egui::Context, places: &Places) -> StyledSources {
+fn openfreemap_over_geoportal(egui_ctx: &egui::Context, overlay: &Overlay) -> StyledSources {
     let mut style = Waymark::new(Palette::light()).build();
     style
         .layers
         .insert(ground(&style), raster_layer("geoportal", 1.0));
 
-    places
+    overlay
         .over(style, egui_ctx)
         .with_tiled_source(OPENMAPTILES, fetched(sources::OpenFreeMap, egui_ctx))
         .with_tiled_source("geoportal", fetched(sources::Geoportal, egui_ctx))
@@ -365,14 +381,14 @@ fn ground(style: &Style) -> usize {
 
 /// OpenFreeMap in the colors of `palette`, quiet from afar, with Mapterhorn's elevation shaded
 /// into relief and traced into contour lines.
-fn relief(palette: Palette, egui_ctx: &egui::Context, places: &Places) -> StyledSources {
+fn relief(palette: Palette, egui_ctx: &egui::Context, overlay: &Overlay) -> StyledSources {
     let style = Waymark::new(palette)
         .detail(Detail::quiet())
         .hillshade("terrain")
         .contours("terrain")
         .build();
 
-    places
+    overlay
         .over(style, egui_ctx)
         .with_tiled_source(OPENMAPTILES, fetched(sources::OpenFreeMap, egui_ctx))
         .with_tiled_source(
@@ -382,11 +398,15 @@ fn relief(palette: Palette, egui_ctx: &egui::Context, places: &Places) -> Styled
 }
 
 /// A Protomaps file, with Geoportal's aerial photos faintly over it.
-fn pmtiles_with_geoportal(path: &Path, egui_ctx: &egui::Context, places: &Places) -> StyledSources {
+fn pmtiles_with_geoportal(
+    path: &Path,
+    egui_ctx: &egui::Context,
+    overlay: &Overlay,
+) -> StyledSources {
     let mut style = Style::protomaps_dark();
     style.layers.push(raster_layer("geoportal", 0.25));
 
-    places
+    overlay
         .over(style, egui_ctx)
         .with_tiled_source(PROTOMAPS, PmTilesSource::new(path, egui_ctx.to_owned()))
         .with_tiled_source("geoportal", fetched(sources::Geoportal, egui_ctx))
@@ -414,13 +434,13 @@ fn add_mapbox_basemaps(basemaps: &mut Basemaps) {
     ];
 
     for (name, style, high_resolution, tone) in styles {
-        basemaps.add(name, tone, move |ctx, places| {
+        basemaps.add(name, tone, move |ctx, overlay| {
             let source = sources::Mapbox {
                 style,
                 access_token: token.to_owned(),
                 high_resolution,
             };
-            raster(source, ctx, places)
+            raster(source, ctx, overlay)
         });
     }
 }
@@ -432,7 +452,7 @@ mod tests {
     /// Vector maps come in both shades, and each is its own entry in the picker.
     #[test]
     fn every_shade_of_a_vector_basemap_is_offered_separately() {
-        let basemaps = basemaps(egui::Context::default(), Places::default());
+        let basemaps = basemaps(egui::Context::default(), Overlay::default());
         let names: Vec<_> = (0..basemaps.len())
             .map(|index| basemaps.name(index))
             .collect();
@@ -452,7 +472,7 @@ mod tests {
 
     #[test]
     fn dark_relief_is_selected_at_first() {
-        let basemaps = basemaps(egui::Context::default(), Places::default());
+        let basemaps = basemaps(egui::Context::default(), Overlay::default());
         assert_eq!(
             basemaps.name(basemaps.selected()),
             "OpenFreeMap with relief (dark)"
@@ -462,7 +482,7 @@ mod tests {
     /// Two entries which look the same in the picker would be indistinguishable to click.
     #[test]
     fn basemap_names_are_unique() {
-        let basemaps = basemaps(egui::Context::default(), Places::default());
+        let basemaps = basemaps(egui::Context::default(), Overlay::default());
         let names: Vec<_> = (0..basemaps.len())
             .map(|index| basemaps.name(index))
             .collect();
