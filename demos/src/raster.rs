@@ -21,8 +21,10 @@ impl App for RasterMap {
         let attribution = self.tiles.attribution();
         let wroclaw = lon_lat(17.03664, 51.09916);
 
-        Map::new(Some(&mut self.tiles), &mut self.map_memory, wroclaw).show(ui, |ui, _, _, _| {
-            ui.hyperlink_to(attribution.text, attribution.url);
-        });
+        Map::new(Some(&mut self.tiles), &mut self.map_memory, wroclaw)
+            .zoom_with_ctrl(false)
+            .show(ui, |ui, _, _, _| {
+                ui.hyperlink_to(attribution.text, attribution.url);
+            });
     }
 }
