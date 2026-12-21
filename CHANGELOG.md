@@ -9,6 +9,7 @@ playground and can change or break at any time without an entry here.
   topmost first.
 * New `Palette::soft_light()` and `Palette::soft_dark()`, faded versions of `Palette::light()` and
   `Palette::dark()`, so that what is drawn over the map stands out.
+* `Waymark` no longer draws country borders at sea.
 * The mouse wheel over something beside the map, such as a side panel, no longer zooms or pans
   the map.
 

@@ -1002,11 +1002,15 @@ fn build(palette: &Palette, hillshade: Option<String>, contours: Option<String>)
                 ..Default::default()
             },
         },
-        // boundaries_country
+        // boundaries_country, on land only, as the coast already shows where a country ends
         StyleLayer::Line {
             source: Some(SOURCE.into()),
             source_layer: "boundary".into(),
-            filter: Some(Filter(json!(["<=", "admin_level", 2]))),
+            filter: Some(Filter(json!([
+                "all",
+                ["<=", "admin_level", 2],
+                ["!=", "maritime", 1]
+            ]))),
             paint: Paint {
                 line_color: Some(palette.label.clone()),
                 line_width: Some(Float(json!(2))),
@@ -1824,6 +1828,18 @@ mod tests {
                 "{class}"
             );
         }
+    }
+
+    #[test]
+    fn a_country_border_is_drawn_on_land_but_not_at_sea() {
+        let style = Waymark::new(Palette::light()).build();
+        let border = |maritime| {
+            let properties = json!({"admin_level": 2, "maritime": maritime});
+            line_widths(&style, "boundary", properties, 4).len()
+        };
+
+        assert_eq!(border(0), 1);
+        assert_eq!(border(1), 0);
     }
 
     /// Each class of road grows, or at least does not shrink, as the map zooms in.
