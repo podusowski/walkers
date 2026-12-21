@@ -8,7 +8,7 @@ use jiff::civil::Date;
 use uuid::Uuid;
 
 use crate::journal::{Journal, Place};
-use crate::places::Marker;
+use crate::overlay::Marker;
 use crate::scan::Counts;
 use crate::thumbnails::{Thumbnails, tile};
 use crate::trips::Trip;
@@ -117,7 +117,7 @@ pub fn show(
 
             for place in month.places {
                 let is_selected = selected == Some(place.id);
-                let (response, photo) = entry(ui, place, journal, thumbnails, is_selected);
+                let (response, photo) = place_card(ui, place, journal, thumbnails, is_selected);
 
                 if response.clicked() || photo.is_some() {
                     picked.clicked = Some(Marker::Place(place.id));
@@ -143,7 +143,7 @@ pub fn show(
                 for (index, trip) in from_photos.trips.iter().enumerate() {
                     let is_selected = from_photos.selected == Some(index);
                     let scroll = is_selected && scroll_to_selected;
-                    match suggestion(ui, trip, journal, thumbnails, is_selected, scroll) {
+                    match trip_card(ui, trip, journal, thumbnails, is_selected, scroll) {
                         Some(Answer::Click(photo)) => {
                             picked.clicked = Some(Marker::Trip(index));
                             picked.photo = photo;
@@ -187,7 +187,7 @@ enum Answer {
 /// A trip the photos tell of: the day it started, its name, its days and some of its photos. It is
 /// dimmed, as it is not in the journal yet. Its buttons are not. It stands out while `selected`,
 /// and is scrolled to if `scroll`.
-fn suggestion(
+fn trip_card(
     ui: &mut Ui,
     trip: &Trip,
     journal: &Journal,
@@ -302,7 +302,7 @@ fn guessing(ui: &mut Ui, from_photos: FromPhotos) {
 
 /// One place: the day of the visit, its name and some of its photos. Returns the photo clicked, by
 /// its place among them, if one was.
-fn entry(
+fn place_card(
     ui: &mut Ui,
     place: &Place,
     journal: &Journal,

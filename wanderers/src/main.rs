@@ -1,12 +1,12 @@
 mod app;
 mod basemaps;
 mod browser;
-mod editor;
 mod journal;
+mod overlay;
 mod panel;
-mod places;
+mod postcard;
 mod scan;
-mod style;
+mod theme;
 mod thumbnails;
 mod trips;
 
@@ -38,7 +38,7 @@ fn main() -> Result<(), eframe::Error> {
         "wanderers",
         options,
         Box::new(|cc| {
-            style::apply(&cc.egui_ctx);
+            theme::apply(&cc.egui_ctx);
             walkers::install_renderer(cc.wgpu_render_state.as_ref());
             Ok(Box::new(Wanderers::new(cc.egui_ctx.to_owned(), path)))
         }),

@@ -10,10 +10,10 @@ use walkers::{Map, MapMemory, Position, lon_lat, sources};
 
 use crate::{
     basemaps::{Basemaps, basemaps},
-    editor::{self, Editing, Kind, Outcome},
     journal::{self, Journal, Place},
+    overlay::{self, Marker, Overlay},
     panel::{self, Picked},
-    places::{self, Marker, Places},
+    postcard::{self, Kind, Outcome, Postcard},
     scan::Scan,
     thumbnails::Thumbnails,
     trips::{self, Trip},
@@ -24,10 +24,10 @@ fn start() -> Position {
     lon_lat(17.032094, 51.110090)
 }
 
-/// How wide the journal's panel starts.
+/// How wide the panel starts.
 const PANEL_WIDTH: f32 = 340.;
 
-/// How far the map zooms in, at least, to show a place picked in the journal.
+/// How far the map zooms in, at least, to show a place picked in the panel.
 const PLACE_ZOOM: f64 = 14.;
 
 /// Color of the pin showing where a new place, or home, goes.
@@ -40,7 +40,7 @@ enum Pin {
     Home,
 }
 
-/// What is picked in the journal or on the map.
+/// What is picked in the panel or on the map.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Selected {
     Place(Uuid),
@@ -57,21 +57,21 @@ pub struct Wanderers {
 
     map_memory: MapMemory,
     journal: Result<Journal, journal::Error>,
-    editing: Option<Editing>,
+    postcard: Option<Postcard>,
 
     /// A pin in the middle of the map shows where a new place, or home, goes.
     pin: Option<Pin>,
 
     selected: Option<Selected>,
 
-    /// The place under the pointer in the journal.
+    /// The place under the pointer in the panel.
     hovered: Option<Uuid>,
 
-    /// The journal is yet to scroll to what is selected, as it was picked on the map.
+    /// The panel is yet to scroll to what is selected, as it was picked on the map.
     scroll_to_selected: bool,
 
-    /// The journal's places and the new one, as every basemap draws them.
-    places: Places,
+    /// The journal's places and the new one, as every basemap draws them over itself.
+    overlay: Overlay,
 
     thumbnails: Thumbnails,
 
@@ -93,23 +93,23 @@ pub struct Wanderers {
 
 impl Wanderers {
     pub fn new(egui_ctx: egui::Context, journal: PathBuf) -> Self {
-        let places = Places::default();
+        let overlay = Overlay::default();
         let journal = Journal::load(journal);
         let scan = journal
             .as_ref()
             .ok()
             .map(|journal| Scan::start(journal.folder().to_owned(), egui_ctx.clone()));
         Self {
-            basemaps: basemaps(egui_ctx.clone(), places.clone()),
+            basemaps: basemaps(egui_ctx.clone(), overlay.clone()),
             choosing_basemap: false,
             map_memory: MapMemory::default(),
             journal,
-            editing: None,
+            postcard: None,
             pin: None,
             selected: None,
             hovered: None,
             scroll_to_selected: false,
-            places,
+            overlay,
             thumbnails: Thumbnails::new(egui_ctx),
             scan,
             trips: Vec::new(),
@@ -152,13 +152,13 @@ impl Wanderers {
 
     /// Hand the journal's places, the trips not in it yet, the new place and what is highlighted
     /// over to be drawn. Returns whether that changed what is drawn.
-    fn show_places(&self) -> bool {
+    fn update_overlay(&self) -> bool {
         // A suggested place is drawn as its trip.
         let pending = self
-            .editing
+            .postcard
             .as_ref()
-            .filter(|editing| matches!(editing.kind, Kind::New))
-            .map(|editing| editing.place.position);
+            .filter(|postcard| matches!(postcard.kind, Kind::New))
+            .map(|postcard| postcard.place.position);
         let highlighted: Vec<Marker> = [
             self.selected_place().map(Marker::Place),
             self.selected_trip().map(Marker::Trip),
@@ -167,11 +167,11 @@ impl Wanderers {
         .into_iter()
         .flatten()
         .collect();
-        self.places
-            .show(self.journal_places(), &self.trips, pending, &highlighted)
+        self.overlay
+            .set(self.journal_places(), &self.trips, pending, &highlighted)
     }
 
-    /// Picked in the journal: it is selected, and the map moves to it. Picked again, or by one of
+    /// Picked in the panel: it is selected, and the map moves to it. Picked again, or by one of
     /// its photos, it opens, showing that photo.
     fn picked(&mut self, marker: Marker, photo: Option<usize>) {
         let (selected, position) = match marker {
@@ -192,8 +192,8 @@ impl Wanderers {
 
         if photo.is_some() || self.selected == Some(selected) {
             self.open_marker(marker);
-            if let (Some(photo), Some(editing)) = (photo, &mut self.editing) {
-                editing.show_photo(photo);
+            if let (Some(photo), Some(postcard)) = (photo, &mut self.postcard) {
+                postcard.show_photo(photo);
             }
         } else {
             self.close();
@@ -215,22 +215,22 @@ impl Wanderers {
         }
     }
 
-    /// The place with `id` is selected and edited, unless it is already. A place edited before
+    /// The place with `id` is selected and opens, unless it is open already. The place open before
     /// keeps its changes. The pin goes away.
     fn open(&mut self, id: Uuid) {
         self.pin = None;
         self.selected = Some(Selected::Place(id));
         if self
-            .editing
+            .postcard
             .as_ref()
-            .is_some_and(|editing| editing.place.id == id)
+            .is_some_and(|postcard| postcard.place.id == id)
         {
             return;
         }
 
         self.close();
         if let Some(place) = self.journal_places().iter().find(|place| place.id == id) {
-            self.editing = Some(Editing::of(place));
+            self.postcard = Some(Postcard::of(place));
         }
     }
 
@@ -243,39 +243,39 @@ impl Wanderers {
         self.guessed_from = None;
     }
 
-    /// Stop editing, keeping the changes. A new place not worth adding is dropped.
+    /// Stop postcard, keeping the changes. A new place not worth adding is dropped.
     fn close(&mut self) {
         self.keep();
-        self.editing = None;
+        self.postcard = None;
     }
 
-    /// Write the place being edited to the journal, if it changed. A new place goes in once it is
+    /// Write the open place to the journal, if it changed. A new place goes in once it is
     /// worth adding, and is not new from then on. Returns whether the journal changed.
     fn keep(&mut self) -> bool {
-        let (Some(editing), Ok(journal)) = (&mut self.editing, &mut self.journal) else {
+        let (Some(postcard), Ok(journal)) = (&mut self.postcard, &mut self.journal) else {
             return false;
         };
 
-        if !matches!(editing.kind, Kind::Saved) {
-            if !editing.worth_adding() {
+        if !matches!(postcard.kind, Kind::InJournal) {
+            if !postcard.worth_adding() {
                 return false;
             }
-            editing.kind = Kind::Saved;
-            self.selected = Some(Selected::Place(editing.place.id));
+            postcard.kind = Kind::InJournal;
+            self.selected = Some(Selected::Place(postcard.place.id));
             self.scroll_to_selected = true;
-            journal.places.push(editing.place.clone());
+            journal.places.push(postcard.place.clone());
         } else {
             let Some(place) = journal
                 .places
                 .iter_mut()
-                .find(|place| place.id == editing.place.id)
+                .find(|place| place.id == postcard.place.id)
             else {
                 return false;
             };
-            if *place == editing.place {
+            if *place == postcard.place {
                 return false;
             }
-            *place = editing.place.clone();
+            *place = postcard.place.clone();
         }
 
         self.save();
@@ -288,7 +288,7 @@ impl Wanderers {
         let marker = self
             .basemaps
             .selected_mut()
-            .and_then(|basemap| places::at(basemap, position, zoom));
+            .and_then(|basemap| overlay::at(basemap, position, zoom));
         self.clicked_on(marker);
     }
 
@@ -321,7 +321,7 @@ impl Wanderers {
     /// The pin is put down at `position`: a new place opens there, or home moves there.
     fn pinned(&mut self, position: Position) {
         match self.pin.take() {
-            Some(Pin::Place) => self.editing = Some(Editing::new(position)),
+            Some(Pin::Place) => self.postcard = Some(Postcard::new(position)),
             Some(Pin::Home) => {
                 let Ok(journal) = &mut self.journal else {
                     return;
@@ -347,9 +347,9 @@ impl Wanderers {
             return;
         }
 
-        let editing = Editing::suggested(trip);
+        let postcard = Postcard::suggested(trip);
         self.close();
-        self.editing = Some(editing);
+        self.postcard = Some(postcard);
     }
 
     /// The trip the photos tell of, by its place among them, goes into the journal as a place,
@@ -387,7 +387,7 @@ impl Wanderers {
         self.save();
         self.trips.retain(|trip| trip.span() != span);
         if self.open_suggestion() == Some(span) {
-            self.editing = None;
+            self.postcard = None;
         }
         if self.selected == Some(Selected::Trip(span)) {
             self.selected = None;
@@ -396,7 +396,7 @@ impl Wanderers {
 
     /// When the trip open as a suggested place was, if one is.
     fn open_suggestion(&self) -> Option<[DateTime; 2]> {
-        self.editing.as_ref()?.suggested_span()
+        self.postcard.as_ref()?.suggested_span()
     }
 
     /// Guess the trips again if more photos were read or the journal changed. While photos are
@@ -417,25 +417,25 @@ impl Wanderers {
         }
     }
 
-    /// What became of the place being edited. Changes are kept as they are made, but a name only
+    /// What became of the open place. Changes are kept as they are made, but a name only
     /// once it is typed.
     fn edited(&mut self, outcome: Outcome) {
         match outcome {
             Outcome::StillOpen => {
-                if !self.editing.as_ref().is_some_and(Editing::typing) {
+                if !self.postcard.as_ref().is_some_and(Postcard::typing) {
                     self.keep();
                 }
             }
             Outcome::Close => self.close(),
             Outcome::Remove => {
-                let Some(editing) = self.editing.take() else {
+                let Some(postcard) = self.postcard.take() else {
                     return;
                 };
                 self.selected = None;
-                if matches!(editing.kind, Kind::Saved)
+                if matches!(postcard.kind, Kind::InJournal)
                     && let Ok(journal) = &mut self.journal
                 {
-                    journal.places.retain(|place| place.id != editing.place.id);
+                    journal.places.retain(|place| place.id != postcard.place.id);
                     self.save();
                 }
             }
@@ -473,7 +473,7 @@ impl eframe::App for Wanderers {
             .inner;
         self.scroll_to_selected = false;
 
-        // The map is drawn after the journal, so these show in this frame already.
+        // The map is drawn after the panel, so these show in this frame already.
         if let Some(marker) = picked.clicked {
             self.picked(marker, picked.photo);
         }
@@ -491,7 +491,7 @@ impl eframe::App for Wanderers {
         }
         self.hovered = picked.hovered;
 
-        // What the journal leaves, for the map and the windows over it.
+        // What the panel leaves, for the map and the windows over it.
         let map_rect = ui.available_rect_before_wrap();
 
         let home = self.home();
@@ -534,13 +534,13 @@ impl eframe::App for Wanderers {
             self.clicked(position);
         }
 
-        if let (Some(editing), Ok(journal)) = (&mut self.editing, &self.journal) {
-            let outcome = editor::show(ui.ctx(), map_rect, editing, journal, &self.thumbnails);
+        if let (Some(postcard), Ok(journal)) = (&mut self.postcard, &self.journal) {
+            let outcome = postcard::show(ui.ctx(), map_rect, postcard, journal, &self.thumbnails);
             self.edited(outcome);
         }
 
         // The map was drawn already, so a change to what it draws shows in the next frame.
-        if self.show_places() {
+        if self.update_overlay() {
             ui.ctx().request_repaint();
         }
 
@@ -816,11 +816,11 @@ mod tests {
         }
 
         fn rename(&mut self, name: &str) {
-            self.wanderers.editing.as_mut().unwrap().place.name = name.to_owned();
+            self.wanderers.postcard.as_mut().unwrap().place.name = name.to_owned();
         }
 
         fn edited_name(&self) -> Option<&str> {
-            Some(&self.wanderers.editing.as_ref()?.place.name)
+            Some(&self.wanderers.postcard.as_ref()?.place.name)
         }
     }
 
@@ -883,7 +883,7 @@ mod tests {
     fn a_new_place_without_a_name_or_photos_is_dropped_when_another_opens() {
         let rynek = rynek();
         let mut fixture = Fixture::new("new", &[&rynek]);
-        fixture.wanderers.editing = Some(Editing::new(lon_lat(17.0, 51.0)));
+        fixture.wanderers.postcard = Some(Postcard::new(lon_lat(17.0, 51.0)));
 
         fixture.wanderers.open(rynek.id);
 
@@ -894,18 +894,18 @@ mod tests {
     #[test]
     fn a_new_place_is_kept_once_it_has_a_name_and_is_no_longer_new() {
         let mut fixture = Fixture::new("kept", &[]);
-        fixture.wanderers.editing = Some(Editing::new(lon_lat(17.0, 51.0)));
+        fixture.wanderers.postcard = Some(Postcard::new(lon_lat(17.0, 51.0)));
 
         assert!(!fixture.wanderers.keep());
         fixture.rename("Somewhere");
         assert!(fixture.wanderers.keep());
 
         assert_eq!(fixture.saved(), ["Somewhere"]);
-        let editing = fixture.wanderers.editing.as_ref().unwrap();
-        assert!(matches!(editing.kind, Kind::Saved));
+        let postcard = fixture.wanderers.postcard.as_ref().unwrap();
+        assert!(matches!(postcard.kind, Kind::InJournal));
         assert_eq!(
             fixture.wanderers.selected,
-            Some(Selected::Place(editing.place.id))
+            Some(Selected::Place(postcard.place.id))
         );
     }
 
@@ -919,7 +919,7 @@ mod tests {
         fixture.wanderers.edited(Outcome::Close);
 
         assert_eq!(fixture.saved(), ["Rynek Główny"]);
-        assert!(fixture.wanderers.editing.is_none());
+        assert!(fixture.wanderers.postcard.is_none());
         assert_eq!(fixture.wanderers.selected, Some(Selected::Place(rynek.id)));
     }
 
@@ -946,7 +946,7 @@ mod tests {
 
         assert_eq!(fixture.wanderers.pin, Some(Pin::Place));
         assert_eq!(fixture.saved(), ["Rynek Główny"]);
-        assert!(fixture.wanderers.editing.is_none());
+        assert!(fixture.wanderers.postcard.is_none());
         assert_eq!(fixture.wanderers.selected, None);
     }
 
@@ -959,9 +959,9 @@ mod tests {
         fixture.wanderers.pinned(position);
 
         assert_eq!(fixture.wanderers.pin, None);
-        let editing = fixture.wanderers.editing.as_ref().unwrap();
-        assert!(matches!(editing.kind, Kind::New));
-        assert_eq!(editing.place.position, position);
+        let postcard = fixture.wanderers.postcard.as_ref().unwrap();
+        assert!(matches!(postcard.kind, Kind::New));
+        assert_eq!(postcard.place.position, position);
         assert!(!fixture.path.exists());
     }
 
@@ -986,7 +986,7 @@ mod tests {
         fixture.wanderers.pinned(home);
 
         assert_eq!(fixture.wanderers.pin, None);
-        assert!(fixture.wanderers.editing.is_none());
+        assert!(fixture.wanderers.postcard.is_none());
         assert_eq!(Journal::load(&fixture.path).unwrap().home, Some(home));
         assert_eq!(fixture.wanderers.home(), home);
     }
@@ -1016,7 +1016,7 @@ mod tests {
         assert_eq!(place.photos, trip().photos);
         assert_eq!(place.position, trip().position);
         assert_eq!(fixture.wanderers.selected, Some(Selected::Place(place.id)));
-        assert!(fixture.wanderers.editing.is_none());
+        assert!(fixture.wanderers.postcard.is_none());
         assert!(fixture.wanderers.trips.is_empty());
     }
 
@@ -1061,7 +1061,7 @@ mod tests {
         fixture.wanderers.edited(Outcome::Close);
 
         assert!(!fixture.path.exists());
-        assert!(fixture.wanderers.editing.is_none());
+        assert!(fixture.wanderers.postcard.is_none());
         assert_eq!(fixture.wanderers.trips, [trip()]);
     }
 
@@ -1076,7 +1076,7 @@ mod tests {
         let saved = Journal::load(&fixture.path).unwrap();
         assert_eq!(saved.not_trips, vec![trip().span()]);
         assert!(saved.places.is_empty());
-        assert!(fixture.wanderers.editing.is_none());
+        assert!(fixture.wanderers.postcard.is_none());
         assert!(fixture.wanderers.trips.is_empty());
     }
 
@@ -1092,7 +1092,7 @@ mod tests {
             fixture.wanderers.selected,
             Some(Selected::Place(sniezka.id))
         );
-        assert!(fixture.wanderers.editing.is_none());
+        assert!(fixture.wanderers.postcard.is_none());
     }
 
     #[test]
@@ -1124,7 +1124,7 @@ mod tests {
 
         fixture.wanderers.picked(Marker::Trip(0), None);
         assert_eq!(fixture.wanderers.selected_trip(), Some(0));
-        assert!(fixture.wanderers.editing.is_none());
+        assert!(fixture.wanderers.postcard.is_none());
 
         fixture.wanderers.picked(Marker::Trip(0), None);
         assert_eq!(fixture.wanderers.open_suggestion(), Some(trip().span()));
@@ -1141,7 +1141,7 @@ mod tests {
         fixture.wanderers.clicked_on(None);
 
         assert_eq!(fixture.wanderers.selected, None);
-        assert!(fixture.wanderers.editing.is_none());
+        assert!(fixture.wanderers.postcard.is_none());
         assert_eq!(fixture.saved(), ["Rynek Główny"]);
     }
 

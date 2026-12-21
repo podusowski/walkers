@@ -1,4 +1,4 @@
-//! Changing a place: its date, name and photos.
+//! The window with a place, as a postcard, where its date, name and photos change.
 
 use egui::containers::menu::MenuButton;
 use egui::{
@@ -37,8 +37,8 @@ fn today() -> Date {
     jiff::ZonedDateTime::now().date()
 }
 
-/// A place being edited: a new one, one of the journal's, or a trip the photos tell of.
-pub struct Editing {
+/// A place open in its window: a new one, one of the journal's, or a trip the photos tell of.
+pub struct Postcard {
     /// A copy, which replaces the journal's once saved.
     pub place: Place,
 
@@ -60,7 +60,7 @@ pub struct Editing {
     removing: bool,
 }
 
-impl Editing {
+impl Postcard {
     /// Visited today, unless told otherwise. Its name is typed first.
     pub fn new(position: Position) -> Self {
         let mut place = Place::new(position, "");
@@ -87,7 +87,7 @@ impl Editing {
     pub fn of(place: &Place) -> Self {
         Self {
             place: place.clone(),
-            kind: Kind::Saved,
+            kind: Kind::InJournal,
             shown: 0,
             browser: None,
             wants_focus: false,
@@ -111,7 +111,7 @@ impl Editing {
     /// it once it is changed.
     pub fn worth_adding(&self) -> bool {
         match &self.kind {
-            Kind::Saved => false,
+            Kind::InJournal => false,
             Kind::New => !self.place.name.trim().is_empty() || !self.place.photos.is_empty(),
             Kind::Suggested(suggested) => self.place != suggested.place,
         }
@@ -126,10 +126,10 @@ impl Editing {
     }
 }
 
-/// Where the place being edited stands with the journal.
+/// Where the open place stands with the journal.
 pub enum Kind {
     /// In the journal.
-    Saved,
+    InJournal,
 
     /// Not in the journal yet.
     New,
@@ -160,7 +160,7 @@ pub enum Outcome {
 pub fn show(
     ctx: &egui::Context,
     map: Rect,
-    editing: &mut Editing,
+    postcard: &mut Postcard,
     journal: &Journal,
     thumbnails: &Thumbnails,
 ) -> Outcome {
@@ -179,21 +179,19 @@ pub fn show(
         .order(Order::Foreground)
         .pivot(Align2::CENTER_CENTER)
         .default_pos(map.center())
-        .show(ctx, |ui| {
-            outcome = postcard(ui, editing, journal, thumbnails)
-        });
+        .show(ctx, |ui| outcome = front(ui, postcard, journal, thumbnails));
 
     let center = window.map_or(map.center(), |window| window.response.rect.center());
 
     // Escape closes the photo browser first, while it is open.
-    let escaped = editing.browser.is_none() && ctx.input(|input| input.key_pressed(Key::Escape));
-    choose_photos(ctx, editing, journal, thumbnails, center);
+    let escaped = postcard.browser.is_none() && ctx.input(|input| input.key_pressed(Key::Escape));
+    choose_photos(ctx, postcard, journal, thumbnails, center);
 
-    if editing.removing {
-        return match ask_to_remove(ctx, &editing.place.name, center) {
+    if postcard.removing {
+        return match ask_to_remove(ctx, &postcard.place.name, center) {
             Some(true) => Outcome::Remove,
             Some(false) => {
-                editing.removing = false;
+                postcard.removing = false;
                 Outcome::StillOpen
             }
             None => Outcome::StillOpen,
@@ -209,19 +207,19 @@ pub fn show(
 /// The photo shown filling the window. Over it: the name and date at the bottom left, the photos
 /// at the bottom right, and buttons to close and for more at the top right. A suggested place also
 /// has buttons to add it or say it was no trip at the top left.
-fn postcard(
+fn front(
     ui: &mut Ui,
-    editing: &mut Editing,
+    postcard: &mut Postcard,
     journal: &Journal,
     thumbnails: &Thumbnails,
 ) -> Outcome {
     let all = ui.available_rect_before_wrap();
     ui.allocate_rect(all, Sense::hover());
 
-    if !editing.typing {
-        flip(ui, editing);
+    if !postcard.typing {
+        flip(ui, postcard);
     }
-    photo(ui, editing, journal, thumbnails, all);
+    photo(ui, postcard, journal, thumbnails, all);
 
     // So that what is over the photo reads on any photo.
     let shadow = Color32::from_black_alpha(120);
@@ -240,11 +238,11 @@ fn postcard(
     );
 
     let closed = round(ui, all.right_top() + vec2(-26., 26.), 16., "✕").clicked();
-    more(ui, editing, journal, all.right_top() + vec2(-66., 26.));
-    let not_a_trip = suggestion(ui, editing, all.left_top() + vec2(20., 10.));
-    arrows(ui, editing, all);
-    about(ui, editing, all);
-    row(ui, editing, journal, thumbnails, all);
+    more(ui, postcard, journal, all.right_top() + vec2(-66., 26.));
+    let not_a_trip = suggestion(ui, postcard, all.left_top() + vec2(20., 10.));
+    arrows(ui, postcard, all);
+    about(ui, postcard, all);
+    row(ui, postcard, journal, thumbnails, all);
 
     if not_a_trip {
         Outcome::NotATrip
@@ -257,8 +255,8 @@ fn postcard(
 
 /// For a suggested place: where it comes from, and buttons to add it as it is or to say it was no
 /// trip, starting at `left_top`. Returns whether it was no trip.
-fn suggestion(ui: &mut Ui, editing: &mut Editing, left_top: Pos2) -> bool {
-    if !matches!(editing.kind, Kind::Suggested(_)) {
+fn suggestion(ui: &mut Ui, postcard: &mut Postcard, left_top: Pos2) -> bool {
+    if !matches!(postcard.kind, Kind::Suggested(_)) {
         return false;
     }
 
@@ -271,7 +269,7 @@ fn suggestion(ui: &mut Ui, editing: &mut Editing, left_top: Pos2) -> bool {
         ui.add_space(4.);
         if ui.button("Add to journal").clicked() {
             // As a new place with photos, it is worth adding as it is.
-            editing.kind = Kind::New;
+            postcard.kind = Kind::New;
         }
         not_a_trip = ui.button("Not a trip").clicked();
     });
@@ -287,39 +285,39 @@ fn dark_buttons(ui: &mut Ui) {
 }
 
 /// The arrow keys flip through the photos.
-fn flip(ui: &Ui, editing: &mut Editing) {
-    let count = editing.place.photos.len();
-    if ui.input(|input| input.key_pressed(Key::ArrowRight)) && editing.shown + 1 < count {
-        editing.shown += 1;
+fn flip(ui: &Ui, postcard: &mut Postcard) {
+    let count = postcard.place.photos.len();
+    if ui.input(|input| input.key_pressed(Key::ArrowRight)) && postcard.shown + 1 < count {
+        postcard.shown += 1;
     }
     if ui.input(|input| input.key_pressed(Key::ArrowLeft)) {
-        editing.shown = editing.shown.saturating_sub(1);
+        postcard.shown = postcard.shown.saturating_sub(1);
     }
 }
 
 /// The photo shown, filling `rect`, or a button to choose some when there are none.
 fn photo(
     ui: &mut Ui,
-    editing: &mut Editing,
+    postcard: &mut Postcard,
     journal: &Journal,
     thumbnails: &Thumbnails,
     rect: Rect,
 ) {
     let corner_radius = ui.visuals().window_corner_radius;
-    let count = editing.place.photos.len();
+    let count = postcard.place.photos.len();
     if count == 0 {
         ui.painter()
             .rect_filled(rect, corner_radius, Color32::from_rgb(0x24, 0x2e, 0x40));
         let button = Rect::from_center_size(rect.center() - vec2(0., 30.), vec2(170., 40.));
         let choose = Button::new(RichText::new("＋ Add photos…").size(17.));
         if ui.put(button, choose).clicked() {
-            choose_from(editing, journal);
+            choose_from(postcard, journal);
         }
         return;
     }
 
-    editing.shown = editing.shown.min(count - 1);
-    let path = journal.photo(&editing.place.photos[editing.shown]);
+    postcard.shown = postcard.shown.min(count - 1);
+    let path = journal.photo(&postcard.place.photos[postcard.shown]);
     if let Some(error) = cover(ui, thumbnails, &path, LARGE, rect, corner_radius) {
         ui.painter().text(
             rect.center() + vec2(0., 40.),
@@ -361,7 +359,7 @@ fn round(ui: &mut Ui, center: Pos2, radius: f32, text: &str) -> Response {
 }
 
 /// A menu of what else can be done with the place, behind a round button at `center`.
-fn more(ui: &mut Ui, editing: &mut Editing, journal: &Journal, center: Pos2) {
+fn more(ui: &mut Ui, postcard: &mut Postcard, journal: &Journal, center: Pos2) {
     let rect = Rect::from_center_size(center, Vec2::splat(32.));
     ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
         dark_buttons(ui);
@@ -378,17 +376,17 @@ fn more(ui: &mut Ui, editing: &mut Editing, journal: &Journal, center: Pos2) {
         MenuButton::from_button(button).ui(ui, |ui| {
             ui.visuals_mut().override_text_color = None;
             if ui.button("Choose photos…").clicked() {
-                choose_from(editing, journal);
+                choose_from(postcard, journal);
             }
-            if !editing.place.photos.is_empty()
+            if !postcard.place.photos.is_empty()
                 && ui.button("Take this photo out of the place").clicked()
             {
-                editing.place.photos.remove(editing.shown);
+                postcard.place.photos.remove(postcard.shown);
             }
-            if matches!(editing.kind, Kind::Saved) {
+            if matches!(postcard.kind, Kind::InJournal) {
                 ui.separator();
                 if ui.button("Remove the place…").clicked() {
-                    editing.removing = true;
+                    postcard.removing = true;
                 }
             }
         });
@@ -396,25 +394,25 @@ fn more(ui: &mut Ui, editing: &mut Editing, journal: &Journal, center: Pos2) {
 }
 
 /// Buttons over the sides of `rect` to show the photo before or after, while it is pointed at.
-fn arrows(ui: &mut Ui, editing: &mut Editing, rect: Rect) {
+fn arrows(ui: &mut Ui, postcard: &mut Postcard, rect: Rect) {
     if !ui.rect_contains_pointer(rect) {
         return;
     }
 
-    let count = editing.place.photos.len();
+    let count = postcard.place.photos.len();
     let middle = rect.left_center().y - 20.;
-    if editing.shown > 0 && round(ui, pos2(rect.left() + 32., middle), 20., "‹").clicked() {
-        editing.shown -= 1;
+    if postcard.shown > 0 && round(ui, pos2(rect.left() + 32., middle), 20., "‹").clicked() {
+        postcard.shown -= 1;
     }
-    if editing.shown + 1 < count && round(ui, pos2(rect.right() - 32., middle), 20., "›").clicked()
+    if postcard.shown + 1 < count && round(ui, pos2(rect.right() - 32., middle), 20., "›").clicked()
     {
-        editing.shown += 1;
+        postcard.shown += 1;
     }
 }
 
 /// The name, and the date under it, over the bottom left of `rect`. The name takes the keyboard
 /// when the place is new.
-fn about(ui: &mut Ui, editing: &mut Editing, rect: Rect) {
+fn about(ui: &mut Ui, postcard: &mut Postcard, rect: Rect) {
     let left = Rect::from_min_max(
         pos2(rect.left() + 24., rect.bottom() - 100.),
         pos2(rect.center().x + 60., rect.bottom() - 16.),
@@ -423,37 +421,37 @@ fn about(ui: &mut Ui, editing: &mut Editing, rect: Rect) {
     ui.scope_builder(UiBuilder::new().max_rect(left).layout(layout), |ui| {
         ui.spacing_mut().item_spacing.y = 6.;
 
-        let date = date(ui, editing);
+        let date = date(ui, postcard);
         outline(ui, &date);
 
         let name = ui.add(
-            TextEdit::singleline(&mut editing.place.name)
+            TextEdit::singleline(&mut postcard.place.name)
                 .hint_text(RichText::new("Name the place").size(NAME))
                 .font(FontId::proportional(NAME))
                 .text_color(Color32::WHITE)
                 .frame(Frame::NONE)
                 .desired_width(ui.available_width()),
         );
-        if editing.wants_focus {
-            editing.wants_focus = false;
+        if postcard.wants_focus {
+            postcard.wants_focus = false;
             name.request_focus();
         }
-        editing.typing = name.has_focus();
+        postcard.typing = name.has_focus();
         outline(ui, &name);
     });
 }
 
 /// The date of the visit, written out, which opens a calendar.
-fn date(ui: &mut Ui, editing: &mut Editing) -> Response {
+fn date(ui: &mut Ui, postcard: &mut Postcard) -> Response {
     ui.scope(|ui| {
         ui.visuals_mut().button_frame = false;
         ui.visuals_mut().override_text_color = Some(Color32::from_white_alpha(210));
-        match &mut editing.place.date {
+        match &mut postcard.place.date {
             Some(date) => ui.add(DatePickerButton::new(date).format(DATE).show_icon(false)),
             None => {
                 let add = ui.button("Add the date of the visit");
                 if add.clicked() {
-                    editing.place.date = Some(today());
+                    postcard.place.date = Some(today());
                 }
                 add
             }
@@ -481,8 +479,14 @@ fn outline(ui: &Ui, response: &Response) {
 
 /// The photos in a row over the bottom right of `rect`, as many as fit around the one shown.
 /// Clicking one shows it.
-fn row(ui: &mut Ui, editing: &mut Editing, journal: &Journal, thumbnails: &Thumbnails, rect: Rect) {
-    let count = editing.place.photos.len();
+fn row(
+    ui: &mut Ui,
+    postcard: &mut Postcard,
+    journal: &Journal,
+    thumbnails: &Thumbnails,
+    rect: Rect,
+) {
+    let count = postcard.place.photos.len();
     if count < 2 {
         return;
     }
@@ -490,7 +494,7 @@ fn row(ui: &mut Ui, editing: &mut Editing, journal: &Journal, thumbnails: &Thumb
     let step = PHOTO + 6.;
     // The left half is for the name.
     let fit = (((rect.width() / 2. - 70.) / step) as usize).clamp(1, count);
-    let first = editing.shown.saturating_sub(fit / 2).min(count - fit);
+    let first = postcard.shown.saturating_sub(fit / 2).min(count - fit);
     let width = fit as f32 * step;
     let right = Rect::from_min_size(
         pos2(rect.right() - 20. - width, rect.bottom() - 20. - PHOTO),
@@ -502,10 +506,10 @@ fn row(ui: &mut Ui, editing: &mut Editing, journal: &Journal, thumbnails: &Thumb
     ui.scope_builder(UiBuilder::new().max_rect(right).layout(layout), |ui| {
         ui.spacing_mut().item_spacing.x = step - PHOTO;
         for index in first..first + fit {
-            let path = journal.photo(&editing.place.photos[index]);
-            let response = tile(ui, thumbnails, &path, index == editing.shown);
+            let path = journal.photo(&postcard.place.photos[index]);
+            let response = tile(ui, thumbnails, &path, index == postcard.shown);
             if response.clicked() {
-                editing.shown = index;
+                postcard.shown = index;
             }
             response.context_menu(|ui| {
                 if ui.button("Take out of the place").clicked() {
@@ -516,7 +520,7 @@ fn row(ui: &mut Ui, editing: &mut Editing, journal: &Journal, thumbnails: &Thumb
     });
 
     if let Some(index) = taken_out {
-        editing.place.photos.remove(index);
+        postcard.place.photos.remove(index);
     }
 }
 
@@ -543,8 +547,8 @@ fn tile(ui: &mut Ui, thumbnails: &Thumbnails, path: &std::path::Path, shown: boo
 }
 
 /// Opens the window to choose the place's photos in.
-fn choose_from(editing: &mut Editing, journal: &Journal) {
-    editing.browser = Some(Browser::new(journal, editing.place.photos.clone()));
+fn choose_from(postcard: &mut Postcard, journal: &Journal) {
+    postcard.browser = Some(Browser::new(journal, postcard.place.photos.clone()));
 }
 
 /// Asks whether to remove the place called `name`, in the middle of its window at `center`, with
@@ -588,21 +592,21 @@ fn ask_to_remove(ctx: &egui::Context, name: &str, center: Pos2) -> Option<bool> 
 /// place's window at `center`.
 fn choose_photos(
     ctx: &egui::Context,
-    editing: &mut Editing,
+    postcard: &mut Postcard,
     journal: &Journal,
     thumbnails: &Thumbnails,
     center: Pos2,
 ) {
-    let Some(browser) = &mut editing.browser else {
+    let Some(browser) = &mut postcard.browser else {
         return;
     };
 
     match browser.show(ctx, journal, thumbnails, center) {
         browser::Outcome::StillBrowsing => {}
         browser::Outcome::Done(chosen) => {
-            editing.place.photos = chosen;
-            editing.browser = None;
+            postcard.place.photos = chosen;
+            postcard.browser = None;
         }
-        browser::Outcome::Cancel => editing.browser = None,
+        browser::Outcome::Cancel => postcard.browser = None,
     }
 }

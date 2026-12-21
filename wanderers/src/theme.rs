@@ -1,6 +1,4 @@
-//! How the app itself looks.
-//!
-//! Not to be confused with [`walkers::Style`], which is about the look of the map.
+//! How the app itself looks, apart from the map.
 
 use egui::Context;
 
