@@ -1,4 +1,4 @@
-//! Trips the photos tell of, which could become places in the journal.
+//! Journeys guessed from the photos, which could go into the journal.
 
 use std::collections::{HashMap, HashSet};
 
@@ -12,15 +12,15 @@ use crate::scan::Shot;
 /// How far from home a photo is taken away from it, in kilometres.
 const AWAY: f64 = 30.;
 
-/// How long without photos ends a trip.
+/// How long without photos ends a journey.
 const GAP: SignedDuration = SignedDuration::from_hours(3 * 24);
 
-/// Fewest photos a trip has.
+/// Fewest photos a journey is guessed from.
 const FEWEST: usize = 3;
 
 /// Photos taken away from home, close together in time, and not in the journal yet.
 #[derive(Debug, PartialEq)]
-pub struct Trip {
+pub struct Guess {
     /// Within the journal's folder, in the order they were taken.
     pub photos: Vec<String>,
 
@@ -34,8 +34,8 @@ pub struct Trip {
     pub name: Option<String>,
 }
 
-impl Trip {
-    /// A journey of the trip's days and name, and a place on it: where the photo nearest the
+impl Guess {
+    /// A journey of the guessed days and name, and a place on it: where the photo nearest the
     /// middle was taken, visited on the first day, with all the photos.
     pub fn journey(&self) -> (Journey, Place) {
         let name = self.name.clone().unwrap_or_default();
@@ -56,9 +56,10 @@ impl Trip {
     }
 }
 
-/// The trips in `shots` away from the journal's home, newest first. Photos already in one of its
-/// places or journeys, or taken when it says there was no trip, are left out. None without a home.
-pub fn suggest(shots: &[Shot], journal: &Journal) -> Vec<Trip> {
+/// The journeys in `shots` away from the journal's home, newest first. Photos already in one of its
+/// places or journeys, or taken when it says there was no journey, are left out. None without a
+/// home.
+pub fn guess(shots: &[Shot], journal: &Journal) -> Vec<Guess> {
     let Some(home) = journal.home else {
         return Vec::new();
     };
@@ -69,9 +70,9 @@ pub fn suggest(shots: &[Shot], journal: &Journal) -> Vec<Trip> {
         .chain(journal.journeys.iter().flat_map(|journey| &journey.photos))
         .map(String::as_str)
         .collect();
-    let no_trip = |taken: DateTime| {
+    let no_journey = |taken: DateTime| {
         journal
-            .not_trips
+            .not_journeys
             .iter()
             .any(|[first, last]| *first <= taken && taken <= *last)
     };
@@ -80,7 +81,7 @@ pub fn suggest(shots: &[Shot], journal: &Journal) -> Vec<Trip> {
         .iter()
         .filter(|shot| !used.contains(shot.path.as_str()))
         .filter_map(|shot| Some((shot.taken?, shot)))
-        .filter(|(taken, _)| !no_trip(*taken))
+        .filter(|(taken, _)| !no_journey(*taken))
         .collect();
     dated.sort_by_key(|(taken, _)| *taken);
 
@@ -122,7 +123,7 @@ pub fn suggest(shots: &[Shot], journal: &Journal) -> Vec<Trip> {
         }
     }
 
-    let mut trips: Vec<Trip> = runs
+    let mut guesses: Vec<Guess> = runs
         .into_iter()
         .filter(|run| run.len() >= FEWEST)
         .map(|mut run| {
@@ -130,7 +131,7 @@ pub fn suggest(shots: &[Shot], journal: &Journal) -> Vec<Trip> {
             let photos: Vec<String> = run.iter().map(|(_, shot)| shot.path.clone()).collect();
             let positions: Vec<Position> =
                 run.iter().filter_map(|(_, shot)| shot.position).collect();
-            Trip {
+            Guess {
                 position: middle(&positions),
                 first: run[0].0,
                 last: run[run.len() - 1].0,
@@ -139,8 +140,8 @@ pub fn suggest(shots: &[Shot], journal: &Journal) -> Vec<Trip> {
             }
         })
         .collect();
-    trips.reverse();
-    trips
+    guesses.reverse();
+    guesses
 }
 
 /// The one of the `positions` nearest to their average, so that it is where a photo was taken.
@@ -241,35 +242,35 @@ mod tests {
         }
     }
 
-    fn paths(trip: &Trip) -> Vec<&str> {
-        trip.photos.iter().map(String::as_str).collect()
+    fn paths(guess: &Guess) -> Vec<&str> {
+        guess.photos.iter().map(String::as_str).collect()
     }
 
     #[test]
-    fn photos_taken_away_from_home_make_a_trip() {
+    fn photos_taken_away_from_home_make_a_journey() {
         let shots = [at_home(), in_tatry(3)].concat();
 
-        let trips = suggest(&shots, &journal(Vec::new()));
+        let guesses = guess(&shots, &journal(Vec::new()));
 
-        assert_eq!(trips.len(), 1);
+        assert_eq!(guesses.len(), 1);
         assert_eq!(
-            paths(&trips[0]),
+            paths(&guesses[0]),
             ["2025/Tatry/0.jpg", "2025/Tatry/1.jpg", "2025/Tatry/2.jpg"]
         );
-        assert_eq!(trips[0].first, date(2025, 7, 12).at(10, 0, 0, 0));
-        assert_eq!(trips[0].last, date(2025, 7, 12).at(10, 40, 0, 0));
-        assert_eq!(trips[0].name.as_deref(), Some("Tatry"));
+        assert_eq!(guesses[0].first, date(2025, 7, 12).at(10, 0, 0, 0));
+        assert_eq!(guesses[0].last, date(2025, 7, 12).at(10, 40, 0, 0));
+        assert_eq!(guesses[0].name.as_deref(), Some("Tatry"));
     }
 
     #[test]
-    fn too_few_photos_make_no_trip() {
+    fn too_few_photos_make_no_journey() {
         let shots = [at_home(), in_tatry(2)].concat();
 
-        assert!(suggest(&shots, &journal(Vec::new())).is_empty());
+        assert!(guess(&shots, &journal(Vec::new())).is_empty());
     }
 
     #[test]
-    fn days_without_photos_end_a_trip_newest_first() {
+    fn days_without_photos_end_a_journey_newest_first() {
         let mut later = in_tatry(3);
         for shot in &mut later {
             shot.path = shot.path.replace("Tatry", "Pieniny");
@@ -279,37 +280,37 @@ mod tests {
         }
         let shots = [at_home(), in_tatry(3), later].concat();
 
-        let trips = suggest(&shots, &journal(Vec::new()));
+        let guesses = guess(&shots, &journal(Vec::new()));
 
-        let names: Vec<_> = trips.iter().map(|trip| trip.name.as_deref()).collect();
+        let names: Vec<_> = guesses.iter().map(|guess| guess.name.as_deref()).collect();
         assert_eq!(names, [Some("Pieniny"), Some("Tatry")]);
     }
 
     #[test]
-    fn a_photo_at_home_ends_a_trip() {
+    fn a_photo_at_home_ends_a_journey() {
         let mut shots = [at_home(), in_tatry(6)].concat();
         let between = date(2025, 7, 12).at(10, 50, 0, 0);
         shots.push(shot("2025/home.jpg", between, Some(wroclaw())));
 
-        let trips = suggest(&shots, &journal(Vec::new()));
+        let guesses = guess(&shots, &journal(Vec::new()));
 
-        assert_eq!(trips.len(), 2);
-        assert_eq!(trips[0].photos.len(), 3);
-        assert_eq!(trips[1].photos.len(), 3);
+        assert_eq!(guesses.len(), 2);
+        assert_eq!(guesses[0].photos.len(), 3);
+        assert_eq!(guesses[1].photos.len(), 3);
     }
 
     #[test]
-    fn a_photo_without_a_position_belongs_to_the_trip_it_was_taken_during() {
+    fn a_photo_without_a_position_belongs_to_the_journey_it_was_taken_during() {
         let mut shots = [at_home(), in_tatry(3)].concat();
         let during = date(2025, 7, 12).at(10, 10, 0, 0);
         shots.push(shot("2025/Tatry/unknown.jpg", during, None));
         let after = date(2025, 7, 20).at(10, 0, 0, 0);
         shots.push(shot("2025/later.jpg", after, None));
 
-        let trips = suggest(&shots, &journal(Vec::new()));
+        let guesses = guess(&shots, &journal(Vec::new()));
 
         assert_eq!(
-            paths(&trips[0]),
+            paths(&guesses[0]),
             [
                 "2025/Tatry/0.jpg",
                 "2025/Tatry/unknown.jpg",
@@ -325,15 +326,15 @@ mod tests {
         let mut place = Place::new(tatry(), "Morskie Oko");
         place.photos = vec!["2025/Tatry/0.jpg".to_owned(), "2025/Tatry/1.jpg".to_owned()];
 
-        assert!(suggest(&shots, &journal(vec![place])).is_empty());
+        assert!(guess(&shots, &journal(vec![place])).is_empty());
     }
 
     #[test]
-    fn a_trip_goes_in_as_a_journey_with_a_place_on_it() {
+    fn a_guess_goes_in_as_a_journey_with_a_place_on_it() {
         let shots = [at_home(), in_tatry(3)].concat();
-        let trip = suggest(&shots, &journal(Vec::new())).remove(0);
+        let guess = guess(&shots, &journal(Vec::new())).remove(0);
 
-        let (journey, place) = trip.journey();
+        let (journey, place) = guess.journey();
 
         assert_eq!(journey.name, "Tatry");
         assert_eq!(journey.first, Some(date(2025, 7, 12)));
@@ -343,7 +344,7 @@ mod tests {
         assert_eq!(place.name, "Tatry");
         assert_eq!(place.date, Some(date(2025, 7, 12)));
         assert_eq!(place.position, tatry());
-        assert_eq!(place.photos, trip.photos);
+        assert_eq!(place.photos, guess.photos);
     }
 
     #[test]
@@ -354,11 +355,11 @@ mod tests {
         let mut journal = journal(Vec::new());
         journal.journeys = vec![journey];
 
-        assert!(suggest(&shots, &journal).is_empty());
+        assert!(guess(&shots, &journal).is_empty());
     }
 
     #[test]
-    fn a_trip_is_not_named_after_a_year_or_the_top_folder() {
+    fn a_guess_is_not_named_after_a_year_or_the_top_folder() {
         let photos = ["2025/a.jpg", "b.jpg", "2025/Tatry/c.jpg"].map(String::from);
 
         assert_eq!(name(&photos[..2]), None);
@@ -374,28 +375,28 @@ mod tests {
     }
 
     #[test]
-    fn photos_taken_when_there_was_no_trip_are_left_out() {
+    fn photos_taken_when_there_was_no_journey_are_left_out() {
         let shots = [at_home(), in_tatry(4)].concat();
         let mut journal = journal(Vec::new());
-        journal.not_trips = vec![[
+        journal.not_journeys = vec![[
             date(2025, 7, 12).at(10, 0, 0, 0),
             date(2025, 7, 12).at(10, 20, 0, 0),
         ]];
 
-        assert!(suggest(&shots, &journal).is_empty());
+        assert!(guess(&shots, &journal).is_empty());
     }
 
     #[test]
-    fn there_are_no_trips_without_a_home() {
+    fn there_are_no_guesses_without_a_home() {
         let shots = [at_home(), in_tatry(3)].concat();
         let mut journal = journal(Vec::new());
         journal.home = None;
 
-        assert!(suggest(&shots, &journal).is_empty());
+        assert!(guess(&shots, &journal).is_empty());
     }
 
     #[test]
-    fn a_trip_is_where_the_photo_nearest_the_middle_was_taken() {
+    fn a_guess_is_where_the_photo_nearest_the_middle_was_taken() {
         let positions = [
             lon_lat(20.0, 49.0),
             lon_lat(20.1, 49.1),

@@ -11,9 +11,9 @@ use jiff::civil::{Date, DateTime};
 use walkers::Position;
 
 use crate::browser::{self, Browser};
+use crate::guesses::Guess;
 use crate::journal::{Journal, Journey, Place};
 use crate::thumbnails::{self, LARGE, ROUNDING, Thumbnails, cover};
-use crate::trips::Trip;
 
 /// Side of a photo in the row over the bottom right, in points.
 const PHOTO: f32 = 44.;
@@ -37,7 +37,7 @@ fn today() -> Date {
     jiff::ZonedDateTime::now().date()
 }
 
-/// A place open in its window: a new one, one of the journal's, or a trip the photos tell of.
+/// A place open in its window: a new one, one of the journal's, or one guessed from the photos.
 pub struct Postcard {
     /// A copy, which replaces the journal's once saved.
     pub place: Place,
@@ -72,15 +72,15 @@ impl Postcard {
         }
     }
 
-    /// The trip, as a new place on a new journey. Both go in the journal once the place is changed,
-    /// or added as it is.
-    pub fn suggested(trip: &Trip) -> Self {
-        let (journey, place) = trip.journey();
+    /// The guess, as a new place on a new journey. Both go in the journal once the place is
+    /// changed, or added as it is.
+    pub fn guessed(guess: &Guess) -> Self {
+        let (journey, place) = guess.journey();
         Self {
-            kind: Kind::Suggested(Box::new(Suggested {
+            kind: Kind::Guessed(Box::new(Guessed {
                 place: place.clone(),
                 journey,
-                span: trip.span(),
+                span: guess.span(),
                 adding: false,
             })),
             ..Self::of(&place)
@@ -110,27 +110,27 @@ impl Postcard {
         self.typing
     }
 
-    /// Enough is known of a place not in the journal yet for it to go in. A suggested one is worth
-    /// it once it is changed, or added as it is.
+    /// Enough is known of a place not in the journal yet for it to go in. A guessed one is worth it
+    /// once it is changed, or added as it is.
     pub fn worth_adding(&self) -> bool {
         match &self.kind {
             Kind::InJournal => false,
             Kind::New => !self.place.name.trim().is_empty() || !self.place.photos.is_empty(),
-            Kind::Suggested(suggested) => suggested.adding || self.place != suggested.place,
+            Kind::Guessed(guessed) => guessed.adding || self.place != guessed.place,
         }
     }
 
-    /// A suggested place is to go in the journal as it is.
+    /// A guessed place is to go in the journal as it is.
     pub fn add(&mut self) {
-        if let Kind::Suggested(suggested) = &mut self.kind {
-            suggested.adding = true;
+        if let Kind::Guessed(guessed) = &mut self.kind {
+            guessed.adding = true;
         }
     }
 
-    /// When the trip it was suggested from was, if it is still a suggestion.
-    pub fn suggested_span(&self) -> Option<[DateTime; 2]> {
+    /// When the guess it comes from was, if it is not in the journal yet.
+    pub fn guessed_span(&self) -> Option<[DateTime; 2]> {
         match &self.kind {
-            Kind::Suggested(suggested) => Some(suggested.span),
+            Kind::Guessed(guessed) => Some(guessed.span),
             _ => None,
         }
     }
@@ -144,12 +144,12 @@ pub enum Kind {
     /// Not in the journal yet.
     New,
 
-    /// Not in the journal yet, as it is suggested from a trip the photos tell of.
-    Suggested(Box<Suggested>),
+    /// Not in the journal yet, as it comes from a journey guessed from the photos.
+    Guessed(Box<Guessed>),
 }
 
-/// A trip the photos tell of, as it was suggested.
-pub struct Suggested {
+/// A journey guessed from the photos, as it was guessed.
+pub struct Guessed {
     place: Place,
 
     /// Which the place is on, and which goes in the journal with it.
@@ -167,8 +167,8 @@ pub enum Outcome {
     Close,
     Remove,
 
-    /// The suggested place was no trip.
-    NotATrip,
+    /// The guessed place was no journey.
+    NotAJourney,
 }
 
 /// The window with the place, as a postcard: one of its photos fills it, with the rest over it. Its
@@ -221,8 +221,8 @@ pub fn show(
 }
 
 /// The photo shown filling the window. Over it: the name and date at the bottom left, the photos
-/// at the bottom right, and buttons to close and for more at the top right. A suggested place also
-/// has buttons to add it or say it was no trip at the top left.
+/// at the bottom right, and buttons to close and for more at the top right. A guessed place also
+/// has buttons to add it or say it was no journey at the top left.
 fn front(
     ui: &mut Ui,
     postcard: &mut Postcard,
@@ -255,13 +255,13 @@ fn front(
 
     let closed = round(ui, all.right_top() + vec2(-26., 26.), 16., "✕").clicked();
     more(ui, postcard, journal, all.right_top() + vec2(-66., 26.));
-    let not_a_trip = suggestion(ui, postcard, all.left_top() + vec2(20., 10.));
+    let not_a_journey = from_photos(ui, postcard, all.left_top() + vec2(20., 10.));
     arrows(ui, postcard, all);
     about(ui, postcard, all);
     row(ui, postcard, journal, thumbnails, all);
 
-    if not_a_trip {
-        Outcome::NotATrip
+    if not_a_journey {
+        Outcome::NotAJourney
     } else if closed {
         Outcome::Close
     } else {
@@ -269,14 +269,14 @@ fn front(
     }
 }
 
-/// For a suggested place: where it comes from, and buttons to add it as it is or to say it was no
-/// trip, starting at `left_top`. Returns whether it was no trip.
-fn suggestion(ui: &mut Ui, postcard: &mut Postcard, left_top: Pos2) -> bool {
-    if !matches!(postcard.kind, Kind::Suggested(_)) {
+/// For a guessed place: where it comes from, and buttons to add it as it is or to say it was no
+/// journey, starting at `left_top`. Returns whether it was no journey.
+fn from_photos(ui: &mut Ui, postcard: &mut Postcard, left_top: Pos2) -> bool {
+    if !matches!(postcard.kind, Kind::Guessed(_)) {
         return false;
     }
 
-    let mut not_a_trip = false;
+    let mut not_a_journey = false;
     let rect = Rect::from_min_size(left_top, vec2(400., 32.));
     let layout = Layout::left_to_right(Align::Center);
     ui.scope_builder(UiBuilder::new().max_rect(rect).layout(layout), |ui| {
@@ -286,9 +286,9 @@ fn suggestion(ui: &mut Ui, postcard: &mut Postcard, left_top: Pos2) -> bool {
         if ui.button("Add to journal").clicked() {
             postcard.add();
         }
-        not_a_trip = ui.button("Not a trip").clicked();
+        not_a_journey = ui.button("Not a journey").clicked();
     });
-    not_a_trip
+    not_a_journey
 }
 
 /// Buttons in `ui` which let the photo under them show through.

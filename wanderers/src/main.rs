@@ -1,6 +1,7 @@
 mod app;
 mod basemaps;
 mod browser;
+mod guesses;
 mod journal;
 mod overlay;
 mod panel;
@@ -8,7 +9,6 @@ mod postcard;
 mod scan;
 mod theme;
 mod thumbnails;
-mod trips;
 
 use app::Wanderers;
 

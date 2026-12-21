@@ -4,7 +4,7 @@
 //! schema, so the format can gain fields without migrations, and anything we do not understand
 //! survives a load-save round trip untouched. Each feature's `id` is the place's UUID. Home, once
 //! set, is a `home` member of the collection, as `[longitude, latitude]`. Times which are not
-//! trips are a `not_trips` member, as pairs of the first and the last moment, such as
+//! journeys are a `not_trips` member, as pairs of the first and the last moment, such as
 //! `["2025-07-12T10:00:00", "2025-07-15T13:05:00"]`. Journeys are a `journeys` member, as objects
 //! with their own `id`, and a place on one has the journey's `id` as its `journey` property.
 //!
@@ -25,7 +25,8 @@ const NAME: &str = "name";
 const DATE: &str = "date";
 const PHOTOS: &str = "photos";
 const HOME: &str = "home";
-const NOT_TRIPS: &str = "not_trips";
+// Named before there were journeys, and kept so, so that older journals still read.
+const NOT_JOURNEYS: &str = "not_trips";
 const JOURNEYS: &str = "journeys";
 const JOURNEY: &str = "journey";
 const JOURNEY_ID: &str = "id";
@@ -226,11 +227,11 @@ pub struct Journal {
     pub places: Vec<Place>,
     pub journeys: Vec<Journey>,
 
-    /// Where the traveller lives, so that trips are what is away from it.
+    /// Where the traveller lives, so that journeys are what is away from it.
     pub home: Option<Position>,
 
-    /// From when to when photos were taken which are not a trip, in the time of the camera.
-    pub not_trips: Vec<[DateTime; 2]>,
+    /// From when to when photos were taken which are not a journey, in the time of the camera.
+    pub not_journeys: Vec<[DateTime; 2]>,
 }
 
 impl Journal {
@@ -249,7 +250,7 @@ impl Journal {
             places,
             journeys: journeys(&members)?,
             home: home(&members),
-            not_trips: not_trips(&members),
+            not_journeys: not_journeys(&members),
             path,
         })
     }
@@ -298,13 +299,13 @@ impl Journal {
         if let Some(home) = self.home {
             members.insert(HOME.to_owned(), vec![home.x(), home.y()].into());
         }
-        if !self.not_trips.is_empty() {
+        if !self.not_journeys.is_empty() {
             let spans = self
-                .not_trips
+                .not_journeys
                 .iter()
                 .map(|span| span.map(|moment| moment.to_string()).to_vec())
                 .collect::<Vec<_>>();
-            members.insert(NOT_TRIPS.to_owned(), spans.into());
+            members.insert(NOT_JOURNEYS.to_owned(), spans.into());
         }
         if !self.journeys.is_empty() {
             let journeys = self
@@ -371,9 +372,12 @@ fn home(members: &JsonObject) -> Option<Position> {
     }
 }
 
-/// The `not_trips` member of a journal. Spans which cannot be read are left out.
-fn not_trips(members: &JsonObject) -> Vec<[DateTime; 2]> {
-    let Some(spans) = members.get(NOT_TRIPS).and_then(serde_json::Value::as_array) else {
+/// The `not_journeys` member of a journal. Spans which cannot be read are left out.
+fn not_journeys(members: &JsonObject) -> Vec<[DateTime; 2]> {
+    let Some(spans) = members
+        .get(NOT_JOURNEYS)
+        .and_then(serde_json::Value::as_array)
+    else {
         return Vec::new();
     };
     spans
@@ -502,7 +506,7 @@ mod tests {
             places: vec![Place::new(lon_lat(17.0321, 51.1101), "Rynek"), timanfaya],
             journeys: vec![journey],
             home: Some(lon_lat(17.03, 51.11)),
-            not_trips: vec![[
+            not_journeys: vec![[
                 jiff::civil::date(2025, 7, 12).at(10, 0, 0, 0),
                 jiff::civil::date(2025, 7, 15).at(13, 5, 0, 0),
             ]],
@@ -513,7 +517,7 @@ mod tests {
         assert_eq!(loaded.places, journal.places);
         assert_eq!(loaded.journeys, journal.journeys);
         assert_eq!(loaded.home, journal.home);
-        assert_eq!(loaded.not_trips, journal.not_trips);
+        assert_eq!(loaded.not_journeys, journal.not_journeys);
 
         // Saving again has to overwrite the journal, not append to it.
         journal.save().unwrap();
@@ -760,7 +764,7 @@ mod tests {
     }
 
     #[test]
-    fn a_journal_without_home_or_times_which_are_not_trips_is_saved_without_them() {
+    fn a_journal_without_home_or_times_which_are_not_journeys_is_saved_without_them() {
         let json: serde_json::Value = serde_json::from_str(&of(Vec::new()).serialize()).unwrap();
 
         assert!(json.get("home").is_none());
@@ -769,7 +773,7 @@ mod tests {
 
     /// Such as one edited by hand.
     #[test]
-    fn a_time_which_is_not_a_trip_and_cannot_be_read_is_left_out() {
+    fn a_time_which_is_not_a_journey_and_cannot_be_read_is_left_out() {
         let journal = serde_json::json!({
             "not_trips": [
                 ["2025-07-12T10:00:00", "2025-07-15T13:05:00"],
@@ -778,7 +782,7 @@ mod tests {
             ]
         });
 
-        assert_eq!(not_trips(journal.as_object().unwrap()).len(), 1);
+        assert_eq!(not_journeys(journal.as_object().unwrap()).len(), 1);
     }
 
     /// A week on Lanzarote, and a place visited on it.

@@ -10,11 +10,11 @@ use egui::{
 use jiff::civil::Date;
 use uuid::Uuid;
 
+use crate::guesses::Guess;
 use crate::journal::{Journal, Journey, Place};
 use crate::overlay::Marker;
 use crate::scan::Counts;
 use crate::thumbnails::{Thumbnails, tile};
-use crate::trips::Trip;
 
 /// Side of a photo in the list, in points.
 const PHOTO: f32 = 48.;
@@ -117,11 +117,11 @@ pub struct Picked {
     /// Home is to be set.
     pub set_home: bool,
 
-    /// The trip the photos tell of, by its place among them, is to go into the journal.
-    pub add_trip: Option<usize>,
+    /// The guess, by its place among them, is to go into the journal.
+    pub add_guess: Option<usize>,
 
-    /// The trip the photos tell of, by its place among them, was no trip.
-    pub not_a_trip: Option<usize>,
+    /// The guess, by its place among them, was no journey.
+    pub not_a_journey: Option<usize>,
 }
 
 /// What reading the photos found so far.
@@ -129,9 +129,9 @@ pub struct FromPhotos<'a> {
     pub counts: Counts,
 
     /// Not in the journal yet.
-    pub trips: &'a [Trip],
+    pub guesses: &'a [Guess],
 
-    /// The trip selected, by its place among them.
+    /// The guess selected, by its place among them.
     pub selected: Option<usize>,
 }
 
@@ -188,20 +188,20 @@ pub fn show(
             ui.add_space(10.);
             heading(ui, "From your photos");
             if journal.home.is_none() {
-                ui.weak("Set your home, and trips away from it show up here.");
+                ui.weak("Set your home, and journeys away from it show up here.");
                 let set_home = Button::new("Set home…");
                 picked.set_home = ui.add_enabled(!pinning, set_home).clicked();
             } else {
-                for (index, trip) in from_photos.trips.iter().enumerate() {
+                for (index, guess) in from_photos.guesses.iter().enumerate() {
                     let is_selected = from_photos.selected == Some(index);
                     let scroll = is_selected && scroll_to_selected;
-                    match trip_card(ui, trip, journal, thumbnails, is_selected, scroll) {
+                    match guess_card(ui, guess, journal, thumbnails, is_selected, scroll) {
                         Some(Answer::Click(photo)) => {
-                            picked.clicked = Some(Marker::Trip(index));
+                            picked.clicked = Some(Marker::Guess(index));
                             picked.photo = photo;
                         }
-                        Some(Answer::Add) => picked.add_trip = Some(index),
-                        Some(Answer::NotATrip) => picked.not_a_trip = Some(index),
+                        Some(Answer::Add) => picked.add_guess = Some(index),
+                        Some(Answer::NotAJourney) => picked.not_a_journey = Some(index),
                         None => {}
                     }
                 }
@@ -296,45 +296,45 @@ fn heading(ui: &mut Ui, text: &str) {
     });
 }
 
-/// What is to become of a trip the photos tell of.
+/// What is to become of a guess.
 enum Answer {
-    /// The trip, or one of its photos, by its place among them.
+    /// The guess, or one of its photos, by its place among them.
     Click(Option<usize>),
     Add,
-    NotATrip,
+    NotAJourney,
 }
 
-/// A trip the photos tell of: the day it started, its name, its days and some of its photos. It is
-/// dimmed, as it is not in the journal yet. Its buttons are not. It stands out while `selected`,
-/// and is scrolled to if `scroll`.
-fn trip_card(
+/// A journey guessed from the photos: the day it started, its name, its days and some of its
+/// photos. It is dimmed, as it is not in the journal yet. Its buttons are not. It stands out while
+/// `selected`, and is scrolled to if `scroll`.
+fn guess_card(
     ui: &mut Ui,
-    trip: &Trip,
+    guess: &Guess,
     journal: &Journal,
     thumbnails: &Thumbnails,
     selected: bool,
     scroll: bool,
 ) -> Option<Answer> {
     let mut answer = None;
-    let card = card(ui, trip.span(), selected, |ui| {
+    let card = card(ui, guess.span(), selected, |ui| {
         ui.horizontal_top(|ui| {
             ui.scope(|ui| {
                 ui.multiply_opacity(0.5);
-                day(ui, Some(trip.first.date()));
+                day(ui, Some(guess.first.date()));
             });
 
             ui.vertical(|ui| {
                 let photo = ui
                     .scope(|ui| {
                         ui.multiply_opacity(0.5);
-                        let name = trip.name.as_deref().unwrap_or("Away from home");
+                        let name = guess.name.as_deref().unwrap_or("Away from home");
                         ui.label(RichText::new(name).size(15.).strong());
                         ui.weak(format!(
                             "{} · {}",
-                            days(trip.first.date(), trip.last.date()),
-                            count(trip.photos.len(), "photo", "photos")
+                            days(guess.first.date(), guess.last.date()),
+                            count(guess.photos.len(), "photo", "photos")
                         ));
-                        photos(ui, &trip.photos, journal, thumbnails)
+                        photos(ui, &guess.photos, journal, thumbnails)
                     })
                     .inner;
                 if photo.is_some() {
@@ -345,8 +345,8 @@ fn trip_card(
                     if ui.button("Add to journal").clicked() {
                         answer = Some(Answer::Add);
                     }
-                    if ui.button("Not a trip").clicked() {
-                        answer = Some(Answer::NotATrip);
+                    if ui.button("Not a journey").clicked() {
+                        answer = Some(Answer::NotAJourney);
                     }
                 });
             });
@@ -399,19 +399,19 @@ fn photos(
     clicked
 }
 
-/// How many photos the trips were guessed from, or are being guessed from.
+/// How many photos the journeys were guessed from, or are being guessed from.
 fn guessing(ui: &mut Ui, from_photos: FromPhotos) {
     let Counts { read, done } = from_photos.counts;
     if !done {
         ui.spinner();
-        let more = if from_photos.trips.is_empty() {
+        let more = if from_photos.guesses.is_empty() {
             ""
         } else {
             "more "
         };
-        ui.weak(format!("Guessing {more}trips: {read} photos read"));
-    } else if from_photos.trips.is_empty() {
-        ui.weak(format!("No trips in {read} photos"));
+        ui.weak(format!("Guessing {more}journeys: {read} photos read"));
+    } else if from_photos.guesses.is_empty() {
+        ui.weak(format!("No journeys in {read} photos"));
     } else {
         ui.weak(format!("Guessed from {read} photos"));
     }
