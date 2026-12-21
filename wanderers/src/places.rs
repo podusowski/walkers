@@ -37,22 +37,21 @@ impl Default for Places {
 
 impl Places {
     /// Draw `places` and `trips` from now on, and the new place being added at `pending`. The
-    /// `highlighted` places stand out, and so does the trip at `highlighted_trip` among the trips.
+    /// `highlighted` ones stand out.
     /// Returns whether that is not what was drawn already.
     pub fn show(
         &self,
         places: &[Place],
         trips: &[Trip],
         pending: Option<Position>,
-        highlighted: &[Uuid],
-        highlighted_trip: Option<usize>,
+        highlighted: &[Marker],
     ) -> bool {
         let trips = trips.iter().enumerate().map(|(index, trip)| {
             let mut feature = Feature::new(trip.position).with_property("trip", index);
             if let Some(name) = &trip.name {
                 feature = feature.with_property("name", name.as_str());
             }
-            if highlighted_trip == Some(index) {
+            if highlighted.contains(&Marker::Trip(index)) {
                 feature = feature.with_property("highlighted", true);
             }
             feature
@@ -63,7 +62,7 @@ impl Places {
                 let feature = Feature::new(place.position)
                     .with_property("id", place.id.to_string())
                     .with_property("name", place.name.as_str());
-                if highlighted.contains(&place.id) {
+                if highlighted.contains(&Marker::Place(place.id)) {
                     feature.with_property("highlighted", true)
                 } else {
                     feature
@@ -306,7 +305,7 @@ mod tests {
         let places = Places::default();
         let rynek = Place::new(lon_lat(17.0321, 51.1101), "Rynek");
 
-        places.show(std::slice::from_ref(&rynek), &[], None, &[], None);
+        places.show(std::slice::from_ref(&rynek), &[], None, &[]);
 
         assert_eq!(
             shown(&places),
@@ -322,7 +321,7 @@ mod tests {
         let places = Places::default();
         let rynek = Place::new(lon_lat(17.0321, 51.1101), "Rynek");
 
-        places.show(&[rynek], &[], Some(lon_lat(17.0, 51.0)), &[], None);
+        places.show(&[rynek], &[], Some(lon_lat(17.0, 51.0)), &[]);
 
         let shown = shown(&places);
         assert_eq!(shown.len(), 2);
@@ -335,7 +334,12 @@ mod tests {
         let rynek = Place::new(lon_lat(17.0321, 51.1101), "Rynek");
         let sniezka = Place::new(lon_lat(15.7400, 50.7360), "Śnieżka");
 
-        places.show(&[rynek.clone(), sniezka], &[], None, &[rynek.id], None);
+        places.show(
+            &[rynek.clone(), sniezka],
+            &[],
+            None,
+            &[Marker::Place(rynek.id)],
+        );
 
         let shown = shown(&places);
         assert!(shown[0].contains(&("highlighted".to_owned(), Value::from(true))));
@@ -346,7 +350,12 @@ mod tests {
     fn a_highlighted_place_is_found_too() {
         let places = Places::default();
         let rynek = Place::new(lon_lat(17.0321, 51.1101), "Rynek");
-        places.show(std::slice::from_ref(&rynek), &[], None, &[rynek.id], None);
+        places.show(
+            std::slice::from_ref(&rynek),
+            &[],
+            None,
+            &[Marker::Place(rynek.id)],
+        );
 
         assert_eq!(
             at(&mut drawn(&places), rynek.position, 16.0),
@@ -363,7 +372,7 @@ mod tests {
     fn a_place_is_found_where_it_is_drawn() {
         let places = Places::default();
         let rynek = Place::new(lon_lat(17.0321, 51.1101), "Rynek");
-        places.show(std::slice::from_ref(&rynek), &[], None, &[], None);
+        places.show(std::slice::from_ref(&rynek), &[], None, &[]);
 
         assert_eq!(
             at(&mut drawn(&places), rynek.position, 16.0),
@@ -376,7 +385,7 @@ mod tests {
     #[test]
     fn the_place_being_added_is_not_found() {
         let places = Places::default();
-        places.show(&[], &[], Some(lon_lat(17.0321, 51.1101)), &[], None);
+        places.show(&[], &[], Some(lon_lat(17.0321, 51.1101)), &[]);
 
         assert_eq!(
             at(&mut drawn(&places), lon_lat(17.0321, 51.1101), 16.0),
@@ -399,7 +408,7 @@ mod tests {
         let places = Places::default();
         let rynek = Place::new(lon_lat(17.0321, 51.1101), "Rynek");
 
-        places.show(&[rynek], &[tatry()], None, &[], None);
+        places.show(&[rynek], &[tatry()], None, &[]);
 
         let shown = shown(&places);
         assert_eq!(shown.len(), 2);
@@ -416,7 +425,7 @@ mod tests {
     fn a_trip_is_found_by_its_place_among_the_trips() {
         let places = Places::default();
         let rynek = Place::new(lon_lat(17.0321, 51.1101), "Rynek");
-        places.show(&[rynek], &[tatry()], None, &[], None);
+        places.show(&[rynek], &[tatry()], None, &[]);
 
         assert_eq!(
             at(&mut drawn(&places), tatry().position, 16.0),
@@ -428,7 +437,7 @@ mod tests {
     fn a_highlighted_trip_is_marked_so() {
         let places = Places::default();
 
-        places.show(&[], &[tatry(), tatry()], None, &[], Some(1));
+        places.show(&[], &[tatry(), tatry()], None, &[Marker::Trip(1)]);
 
         let shown = shown(&places);
         assert!(!shown[0].iter().any(|(key, _)| key == "highlighted"));
@@ -440,8 +449,13 @@ mod tests {
         let places = Places::default();
         let rynek = Place::new(lon_lat(17.0321, 51.1101), "Rynek");
 
-        assert!(places.show(std::slice::from_ref(&rynek), &[], None, &[], None));
-        assert!(!places.show(std::slice::from_ref(&rynek), &[], None, &[], None));
-        assert!(places.show(std::slice::from_ref(&rynek), &[], None, &[rynek.id], None));
+        assert!(places.show(std::slice::from_ref(&rynek), &[], None, &[]));
+        assert!(!places.show(std::slice::from_ref(&rynek), &[], None, &[]));
+        assert!(places.show(
+            std::slice::from_ref(&rynek),
+            &[],
+            None,
+            &[Marker::Place(rynek.id)]
+        ));
     }
 }

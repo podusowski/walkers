@@ -159,17 +159,16 @@ impl Wanderers {
             .as_ref()
             .filter(|editing| matches!(editing.kind, Kind::New))
             .map(|editing| editing.place.position);
-        let highlighted: Vec<Uuid> = [self.selected_place(), self.hovered]
-            .into_iter()
-            .flatten()
-            .collect();
-        self.places.show(
-            self.journal_places(),
-            &self.trips,
-            pending,
-            &highlighted,
-            self.selected_trip(),
-        )
+        let highlighted: Vec<Marker> = [
+            self.selected_place().map(Marker::Place),
+            self.selected_trip().map(Marker::Trip),
+            self.hovered.map(Marker::Place),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        self.places
+            .show(self.journal_places(), &self.trips, pending, &highlighted)
     }
 
     /// Picked in the journal: it is selected, and the map moves to it. Picked again, or by one of
