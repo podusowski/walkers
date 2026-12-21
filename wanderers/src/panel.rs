@@ -1,5 +1,8 @@
-//! The journal's places, listed by when they were visited.
+//! The journal's journeys and places, listed by when they were visited.
 
+use std::collections::HashSet;
+
+use egui::collapsing_header::CollapsingState;
 use egui::{
     Align, Button, Color32, CornerRadius, Frame, Layout, Margin, Response, RichText, ScrollArea,
     Sense, Separator, Shape, Ui, UiBuilder, vec2,
@@ -7,7 +10,7 @@ use egui::{
 use jiff::civil::Date;
 use uuid::Uuid;
 
-use crate::journal::{Journal, Place};
+use crate::journal::{Journal, Journey, Place};
 use crate::overlay::Marker;
 use crate::scan::Counts;
 use crate::thumbnails::{Thumbnails, tile};
@@ -19,30 +22,79 @@ const PHOTO: f32 = 48.;
 /// How many photos of a place the list shows.
 const PHOTOS_SHOWN: usize = 5;
 
-/// Places visited in the same month.
+/// What the panel lists: a place, or a journey with the places visited on it.
+#[derive(Debug, PartialEq)]
+enum Entry<'a> {
+    Place(&'a Place),
+
+    /// With its places in the order they were visited. Those without a date come last.
+    Journey(&'a Journey, Vec<&'a Place>),
+}
+
+impl Entry<'_> {
+    /// When it was visited, or when the journey started. A journey without days starts when the
+    /// first of its places was visited.
+    fn date(&self) -> Option<Date> {
+        match self {
+            Entry::Place(place) => place.date,
+            Entry::Journey(journey, places) => journey
+                .first
+                .or_else(|| places.iter().filter_map(|place| place.date).min()),
+        }
+    }
+}
+
+/// The journal's journeys, and its places which are on none of them. A place on a journey which
+/// the journal does not have is on none.
+fn entries(journal: &Journal) -> Vec<Entry<'_>> {
+    let mut entries: Vec<Entry> = journal
+        .journeys
+        .iter()
+        .map(|journey| {
+            let mut places: Vec<&Place> = journal
+                .places
+                .iter()
+                .filter(|place| place.journey == Some(journey.id))
+                .collect();
+            places.sort_by_key(|place| (place.date.is_none(), place.date));
+            Entry::Journey(journey, places)
+        })
+        .collect();
+
+    let journeys: HashSet<Uuid> = journal.journeys.iter().map(|journey| journey.id).collect();
+    entries.extend(
+        journal
+            .places
+            .iter()
+            .filter(|place| !place.journey.is_some_and(|id| journeys.contains(&id)))
+            .map(Entry::Place),
+    );
+    entries
+}
+
+/// Entries of the same month.
 #[derive(Debug, PartialEq)]
 struct Month<'a> {
     /// Such as "July 2025".
     pub title: String,
-    pub places: Vec<&'a Place>,
+    pub entries: Vec<Entry<'a>>,
 }
 
-/// The newest visits first. Places of the same day stay in the journal's order. Those without a
+/// The newest first. Entries of the same day stay in their order, journeys first. Those without a
 /// date come last.
-fn by_month(places: &[Place]) -> Vec<Month<'_>> {
-    let mut sorted: Vec<&Place> = places.iter().collect();
-    sorted.sort_by_key(|place| std::cmp::Reverse(place.date));
+fn by_month(mut entries: Vec<Entry<'_>>) -> Vec<Month<'_>> {
+    entries.sort_by_key(|entry| std::cmp::Reverse(entry.date()));
 
     let mut months: Vec<Month> = Vec::new();
-    for place in sorted {
-        let title = place.date.map_or("No date".to_owned(), |date| {
+    for entry in entries {
+        let title = entry.date().map_or("No date".to_owned(), |date| {
             date.strftime("%B %Y").to_string()
         });
         match months.last_mut() {
-            Some(month) if month.title == title => month.places.push(place),
+            Some(month) if month.title == title => month.entries.push(entry),
             _ => months.push(Month {
                 title,
-                places: vec![place],
+                entries: vec![entry],
             }),
         }
     }
@@ -83,9 +135,9 @@ pub struct FromPhotos<'a> {
     pub selected: Option<usize>,
 }
 
-/// The journal's places, by month, a button to add one unless `pinning` already, and what reading
-/// the photos found, `from_photos`. The `selected` place stands out, and is scrolled to if
-/// `scroll_to_selected`.
+/// The journal's journeys and places, by month, a button to add a place unless `pinning` already,
+/// and what reading the photos found, `from_photos`. The `selected` place stands out, and is
+/// scrolled to if `scroll_to_selected`.
 pub fn show(
     ui: &mut Ui,
     journal: &Journal,
@@ -104,30 +156,30 @@ pub fn show(
             picked.add = ui.add_enabled(!pinning, Button::new("+ Add")).clicked();
         });
     });
-    ui.weak(match journal.places.len() {
-        1 => "1 place".to_owned(),
-        count => format!("{count} places"),
+    let places = count(journal.places.len(), "place", "places");
+    ui.weak(match journal.journeys.len() {
+        0 => places,
+        journeys => format!("{} · {places}", count(journeys, "journey", "journeys")),
     });
     ui.add_space(4.);
 
+    let listed = Listed {
+        journal,
+        thumbnails,
+        selected,
+        scroll_to_selected,
+    };
     ScrollArea::vertical().show(ui, |ui| {
-        for month in by_month(&journal.places) {
+        for month in by_month(entries(journal)) {
             ui.add_space(10.);
             heading(ui, &month.title);
 
-            for place in month.places {
-                let is_selected = selected == Some(place.id);
-                let (response, photo) = place_card(ui, place, journal, thumbnails, is_selected);
-
-                if response.clicked() || photo.is_some() {
-                    picked.clicked = Some(Marker::Place(place.id));
-                    picked.photo = photo;
-                }
-                if response.contains_pointer() {
-                    picked.hovered = Some(place.id);
-                }
-                if is_selected && scroll_to_selected {
-                    response.scroll_to_me(Some(Align::Center));
+            for entry in month.entries {
+                match entry {
+                    Entry::Place(place) => listed.place(ui, place, &mut picked),
+                    Entry::Journey(journey, places) => {
+                        listed.journey(ui, journey, &places, &mut picked)
+                    }
                 }
             }
         }
@@ -166,6 +218,74 @@ pub fn show(
     });
 
     picked
+}
+
+/// `count` of something, in words, such as "1 place" or "3 places".
+fn count(count: usize, one: &str, many: &str) -> String {
+    match count {
+        1 => format!("1 {one}"),
+        count => format!("{count} {many}"),
+    }
+}
+
+/// What the journey and place cards of the list are drawn with.
+struct Listed<'a> {
+    journal: &'a Journal,
+    thumbnails: &'a Thumbnails,
+
+    /// The place which stands out.
+    selected: Option<Uuid>,
+
+    /// The selected place is to be scrolled to.
+    scroll_to_selected: bool,
+}
+
+impl Listed<'_> {
+    /// The place's card, which is picked by a click on it or one of its photos.
+    fn place(&self, ui: &mut Ui, place: &Place, picked: &mut Picked) {
+        let is_selected = self.selected == Some(place.id);
+        let (response, photo) = place_card(ui, place, self.journal, self.thumbnails, is_selected);
+
+        if response.clicked() || photo.is_some() {
+            picked.clicked = Some(Marker::Place(place.id));
+            picked.photo = photo;
+        }
+        if response.contains_pointer() {
+            picked.hovered = Some(place.id);
+        }
+        if is_selected && self.scroll_to_selected {
+            response.scroll_to_me(Some(Align::Center));
+        }
+    }
+
+    /// The journey's card, which a click opens, to list its `places` under it, and closes again.
+    /// It opens by itself to scroll to the selected place, if that is one of them.
+    fn journey(&self, ui: &mut Ui, journey: &Journey, places: &[&Place], picked: &mut Picked) {
+        let id = ui.make_persistent_id(journey.id);
+        let mut state = CollapsingState::load_with_default_open(ui.ctx(), id, false);
+        let holds_selected = places.iter().any(|place| self.selected == Some(place.id));
+        if holds_selected && self.scroll_to_selected {
+            state.set_open(true);
+        }
+
+        let (response, photo) = journey_card(
+            ui,
+            journey,
+            places,
+            self.journal,
+            self.thumbnails,
+            state.is_open(),
+        );
+        if response.clicked() || photo.is_some() {
+            state.toggle(ui);
+        }
+
+        state.show_body_indented(&response, ui, |ui| {
+            for place in places {
+                self.place(ui, place, picked);
+            }
+        });
+    }
 }
 
 /// A heading over part of the list, with a line after it.
@@ -209,13 +329,10 @@ fn trip_card(
                         ui.multiply_opacity(0.5);
                         let name = trip.name.as_deref().unwrap_or("Away from home");
                         ui.label(RichText::new(name).size(15.).strong());
-                        let count = match trip.photos.len() {
-                            1 => "1 photo".to_owned(),
-                            count => format!("{count} photos"),
-                        };
                         ui.weak(format!(
-                            "{} · {count}",
-                            days(trip.first.date(), trip.last.date())
+                            "{} · {}",
+                            days(trip.first.date(), trip.last.date()),
+                            count(trip.photos.len(), "photo", "photos")
                         ));
                         photos(ui, &trip.photos, journal, thumbnails)
                     })
@@ -298,6 +415,59 @@ fn guessing(ui: &mut Ui, from_photos: FromPhotos) {
     } else {
         ui.weak(format!("Guessed from {read} photos"));
     }
+}
+
+/// A journey: the day it started, its name, its days, how many places and photos it has, and some
+/// of its photos while it is not `open`. Returns the photo clicked, by its place among them, if one
+/// was.
+fn journey_card(
+    ui: &mut Ui,
+    journey: &Journey,
+    places: &[&Place],
+    journal: &Journal,
+    thumbnails: &Thumbnails,
+    open: bool,
+) -> (Response, Option<usize>) {
+    // Those of its places first, in the order they were visited.
+    let photos: Vec<String> = places
+        .iter()
+        .flat_map(|place| place.photos.iter())
+        .chain(&journey.photos)
+        .cloned()
+        .collect();
+
+    let mut photo = None;
+    let response = card(ui, journey.id, false, |ui| {
+        ui.horizontal_top(|ui| {
+            day(ui, journey.first);
+
+            ui.vertical(|ui| {
+                let name = if journey.name.trim().is_empty() {
+                    RichText::new("Unnamed journey").italics()
+                } else {
+                    RichText::new(&journey.name)
+                };
+                let toggle = if open { "⏷" } else { "⏵" };
+                ui.horizontal(|ui| {
+                    ui.label(name.size(15.).strong());
+                    ui.weak(toggle);
+                });
+
+                let mut about = Vec::new();
+                if let Some(first) = journey.first {
+                    about.push(days(first, journey.last.unwrap_or(first)));
+                }
+                about.push(count(places.len(), "place", "places"));
+                about.push(count(photos.len(), "photo", "photos"));
+                ui.weak(about.join(" · "));
+
+                if !open && !photos.is_empty() {
+                    photo = self::photos(ui, &photos, journal, thumbnails);
+                }
+            });
+        });
+    });
+    (response, photo)
 }
 
 /// One place: the day of the visit, its name and some of its photos. Returns the photo clicked, by
@@ -399,19 +569,47 @@ mod tests {
         place
     }
 
-    /// Names of the places in each month, under its title.
-    fn names(months: Vec<Month<'_>>) -> Vec<(String, Vec<&str>)> {
-        months
+    /// Each month of a journal of `places` and `journeys`: its title, then the names of its
+    /// entries. A journey's places follow its name.
+    fn months(places: Vec<Place>, journeys: Vec<Journey>) -> Vec<String> {
+        let journal = Journal {
+            places,
+            journeys,
+            ..Default::default()
+        };
+        by_month(entries(&journal))
             .into_iter()
             .map(|month| {
-                let names = month
-                    .places
+                let names: Vec<String> = month
+                    .entries
                     .iter()
-                    .map(|place| place.name.as_str())
+                    .map(|entry| match entry {
+                        Entry::Place(place) => place.name.clone(),
+                        Entry::Journey(journey, places) => {
+                            let places: Vec<&str> =
+                                places.iter().map(|place| place.name.as_str()).collect();
+                            format!("{} ({})", journey.name, places.join(", "))
+                        }
+                    })
                     .collect();
-                (month.title, names)
+                format!("{}: {}", month.title, names.join("; "))
             })
             .collect()
+    }
+
+    /// A place visited on `date`, on `journey`.
+    fn on(journey: &Journey, name: &str, date: Option<Date>) -> Place {
+        let mut place = visited(name, date);
+        place.journey = Some(journey.id);
+        place
+    }
+
+    /// A week on Lanzarote, in November 2026.
+    fn lanzarote() -> Journey {
+        let mut journey = Journey::new("Lanzarote");
+        journey.first = Some(date(2026, 11, 2));
+        journey.last = Some(date(2026, 11, 9));
+        journey
     }
 
     #[test]
@@ -423,11 +621,8 @@ mod tests {
         ];
 
         assert_eq!(
-            names(by_month(&places)),
-            [
-                ("July 2025".to_owned(), vec!["Morskie Oko"]),
-                ("May 2024".to_owned(), vec!["Śnieżka", "Rynek"]),
-            ]
+            months(places.into(), Vec::new()),
+            ["July 2025: Morskie Oko", "May 2024: Śnieżka; Rynek"]
         );
     }
 
@@ -439,8 +634,8 @@ mod tests {
         ];
 
         assert_eq!(
-            names(by_month(&places)),
-            [("May 2024".to_owned(), vec!["Rynek", "Ostrów Tumski"])]
+            months(places.into(), Vec::new()),
+            ["May 2024: Rynek; Ostrów Tumski"]
         );
     }
 
@@ -452,17 +647,69 @@ mod tests {
         ];
 
         assert_eq!(
-            names(by_month(&places)),
-            [
-                ("May 2024".to_owned(), vec!["Rynek"]),
-                ("No date".to_owned(), vec!["Somewhere"]),
-            ]
+            months(places.into(), Vec::new()),
+            ["May 2024: Rynek", "No date: Somewhere"]
         );
     }
 
     #[test]
     fn an_empty_journal_has_no_months() {
-        assert!(by_month(&[]).is_empty());
+        assert!(months(Vec::new(), Vec::new()).is_empty());
+    }
+
+    #[test]
+    fn a_journey_is_listed_when_it_started_with_its_places_in_order() {
+        let lanzarote = lanzarote();
+        let places = vec![
+            visited("Rynek", Some(date(2026, 11, 20))),
+            on(&lanzarote, "Teguise", Some(date(2026, 11, 8))),
+            on(&lanzarote, "Somewhere", None),
+            on(&lanzarote, "Timanfaya", Some(date(2026, 11, 4))),
+            visited("Śnieżka", Some(date(2026, 10, 30))),
+        ];
+
+        assert_eq!(
+            months(places, vec![lanzarote]),
+            [
+                "November 2026: Rynek; Lanzarote (Timanfaya, Teguise, Somewhere)",
+                "October 2026: Śnieżka",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_journey_without_days_starts_when_its_first_place_was_visited() {
+        let mut lanzarote = lanzarote();
+        lanzarote.first = None;
+        lanzarote.last = None;
+        let places = vec![
+            on(&lanzarote, "Teguise", Some(date(2026, 12, 8))),
+            on(&lanzarote, "Timanfaya", Some(date(2026, 11, 30))),
+        ];
+
+        assert_eq!(
+            months(places, vec![lanzarote]),
+            ["November 2026: Lanzarote (Timanfaya, Teguise)"]
+        );
+    }
+
+    /// Such as one whose journey was removed by hand.
+    #[test]
+    fn a_place_on_a_journey_the_journal_does_not_have_is_listed_on_its_own() {
+        let places = vec![on(&lanzarote(), "Timanfaya", Some(date(2026, 11, 4)))];
+
+        assert_eq!(months(places, Vec::new()), ["November 2026: Timanfaya"]);
+    }
+
+    #[test]
+    fn a_journey_without_places_or_days_has_no_date() {
+        let mut lanzarote = lanzarote();
+        lanzarote.first = None;
+
+        assert_eq!(
+            months(Vec::new(), vec![lanzarote]),
+            ["No date: Lanzarote ()"]
+        );
     }
 
     #[test]

@@ -143,6 +143,21 @@ pub struct Journey {
 }
 
 impl Journey {
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "journeys are not made in the app yet")
+    )]
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            name: name.into(),
+            first: None,
+            last: None,
+            photos: Vec::new(),
+            unknown_members: JsonObject::new(),
+        }
+    }
+
     fn from_object(mut members: JsonObject) -> Self {
         Self {
             // Journeys written by hand, and ids given by other tools, get a new one.

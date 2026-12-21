@@ -50,7 +50,7 @@ impl Trip {
 }
 
 /// The trips in `shots` away from the journal's home, newest first. Photos already in one of its
-/// places, or taken when it says there was no trip, are left out. None without a home.
+/// places or journeys, or taken when it says there was no trip, are left out. None without a home.
 pub fn suggest(shots: &[Shot], journal: &Journal) -> Vec<Trip> {
     let Some(home) = journal.home else {
         return Vec::new();
@@ -58,7 +58,9 @@ pub fn suggest(shots: &[Shot], journal: &Journal) -> Vec<Trip> {
     let used: HashSet<&str> = journal
         .places
         .iter()
-        .flat_map(|place| place.photos.iter().map(String::as_str))
+        .flat_map(|place| &place.photos)
+        .chain(journal.journeys.iter().flat_map(|journey| &journey.photos))
+        .map(String::as_str)
         .collect();
     let no_trip = |taken: DateTime| {
         journal
@@ -184,6 +186,7 @@ mod tests {
     use walkers::lon_lat;
 
     use super::*;
+    use crate::journal::Journey;
 
     fn wroclaw() -> Position {
         lon_lat(17.0321, 51.1101)
@@ -317,6 +320,17 @@ mod tests {
         place.photos = vec!["2025/Tatry/0.jpg".to_owned(), "2025/Tatry/1.jpg".to_owned()];
 
         assert!(suggest(&shots, &journal(vec![place])).is_empty());
+    }
+
+    #[test]
+    fn photos_already_in_a_journey_are_left_out() {
+        let shots = [at_home(), in_tatry(4)].concat();
+        let mut journey = Journey::new("Tatry");
+        journey.photos = vec!["2025/Tatry/0.jpg".to_owned(), "2025/Tatry/1.jpg".to_owned()];
+        let mut journal = journal(Vec::new());
+        journal.journeys = vec![journey];
+
+        assert!(suggest(&shots, &journal).is_empty());
     }
 
     #[test]
