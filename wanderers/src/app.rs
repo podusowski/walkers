@@ -237,6 +237,15 @@ impl Wanderers {
         }
     }
 
+    /// Write out the journal, which just changed, and guess the trips from it again.
+    fn save(&mut self) {
+        if let Ok(journal) = &self.journal {
+            // Written out right away, so that there is no unsaved journal to lose.
+            self.problem = journal.save().err().map(|error| error.to_string());
+        }
+        self.guessed_from = None;
+    }
+
     /// Stop editing, keeping the changes. A new place not worth adding is dropped.
     fn close(&mut self) {
         self.keep();
@@ -273,8 +282,7 @@ impl Wanderers {
             *place = editing.place.clone();
         }
 
-        // Written out right away, so that there is no unsaved journal to lose.
-        self.problem = journal.save().err().map(|error| error.to_string());
+        self.save();
         true
     }
 
@@ -323,8 +331,7 @@ impl Wanderers {
                     return;
                 };
                 journal.home = Some(position);
-                self.problem = journal.save().err().map(|error| error.to_string());
-                self.guessed_from = None;
+                self.save();
             }
             None => {}
         }
@@ -362,7 +369,6 @@ impl Wanderers {
 
         // Taken out now, not when the trips are guessed again, which may be a second later.
         let place = self.trips.remove(index).place();
-        self.guessed_from = None;
         self.selected = Some(Selected::Place(place.id));
         self.scroll_to_selected = true;
         self.map_memory.center_at(place.position);
@@ -371,7 +377,7 @@ impl Wanderers {
             .set_zoom(self.map_memory.zoom().max(PLACE_ZOOM));
 
         journal.places.push(place);
-        self.problem = journal.save().err().map(|error| error.to_string());
+        self.save();
     }
 
     /// The trip the photos tell of, which took `span`, was no trip. The journal keeps its time, so
@@ -382,9 +388,8 @@ impl Wanderers {
         };
 
         journal.not_trips.push(span);
-        self.problem = journal.save().err().map(|error| error.to_string());
+        self.save();
         self.trips.retain(|trip| trip.span() != span);
-        self.guessed_from = None;
         if self.open_suggestion() == Some(span) {
             self.editing = None;
         }
@@ -436,9 +441,11 @@ impl Wanderers {
                     return false;
                 };
                 self.selected = None;
-                if let (false, Ok(journal)) = (editing.new, &mut self.journal) {
+                if !editing.new
+                    && let Ok(journal) = &mut self.journal
+                {
                     journal.places.retain(|place| place.id != editing.place.id);
-                    self.problem = journal.save().err().map(|error| error.to_string());
+                    self.save();
                 }
                 true
             }
@@ -557,7 +564,6 @@ impl eframe::App for Wanderers {
             let outcome = editor::show(ui.ctx(), map_rect, editing, journal, &self.thumbnails);
             if self.edited(outcome) {
                 self.show_places();
-                self.guessed_from = None;
                 ui.ctx().request_repaint();
             }
         }
@@ -1161,5 +1167,18 @@ mod tests {
         assert_eq!(fixture.wanderers.selected, None);
         assert!(fixture.wanderers.editing.is_none());
         assert_eq!(fixture.saved(), ["Rynek Główny"]);
+    }
+
+    #[test]
+    fn a_change_to_the_journal_has_the_trips_guessed_again() {
+        let rynek = rynek();
+        let mut fixture = Fixture::new("guess-again", &[&rynek]);
+        fixture.wanderers.guessed_from = Some(16);
+
+        fixture.wanderers.open(rynek.id);
+        fixture.rename("Rynek Główny");
+        fixture.wanderers.edited(Outcome::StillOpen);
+
+        assert_eq!(fixture.wanderers.guessed_from, None);
     }
 }
