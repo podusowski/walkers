@@ -90,33 +90,36 @@ pub(crate) struct Atlas {
 }
 
 impl Atlas {
-    /// Where each of `glyphs` is, in the same order, putting in those which are not there yet.
-    /// `field` makes a glyph's distance field, and `write` puts it into the texture at a slot.
-    /// `None` for glyphs with nothing to draw, and for those which do not fit.
-    pub(crate) fn slots(
+    /// Puts in those of `glyphs` which are not there yet. `field` makes a glyph's distance field,
+    /// and `write` puts it into the texture at a slot.
+    pub(crate) fn insert(
         &mut self,
         glyphs: &[u64],
         frame: u64,
         field: impl Fn(u64) -> Option<DistanceField>,
         mut write: impl FnMut(&DistanceField, Slot),
-    ) -> Vec<Option<Slot>> {
-        let mut slots = self.try_slots(glyphs, &field, &mut write);
+    ) {
+        let mut fit = self.try_insert(glyphs, &field, &mut write);
 
         // What was drawn earlier in this frame still points into the atlas.
-        if slots.contains(&Err(Full)) && self.used_in != Some(frame) {
+        if !fit && self.used_in != Some(frame) {
             log::debug!("The glyph atlas is full, emptying it.");
             self.shelves = Shelves::default();
             self.slots.clear();
             self.generation += 1;
-            slots = self.try_slots(glyphs, &field, &mut write);
+            fit = self.try_insert(glyphs, &field, &mut write);
         }
 
-        if slots.contains(&Err(Full)) {
+        if !fit {
             log::warn!("Too many glyphs drawn at once to fit the atlas. Some are left out.");
         }
 
         self.used_in = Some(frame);
-        slots.into_iter().map(|slot| slot.ok().flatten()).collect()
+    }
+
+    /// Where a glyph is. `None` for glyphs with nothing to draw, and for those which do not fit.
+    pub(crate) fn slot(&self, glyph: u64) -> Option<Slot> {
+        self.slots.get(&glyph).copied().flatten()
     }
 
     /// Says that slots taken earlier are drawn from in `frame`.
@@ -124,41 +127,39 @@ impl Atlas {
         self.used_in = Some(frame);
     }
 
-    fn try_slots(
+    /// Whether all of `glyphs` fit.
+    fn try_insert(
         &mut self,
         glyphs: &[u64],
         field: impl Fn(u64) -> Option<DistanceField>,
         mut write: impl FnMut(&DistanceField, Slot),
-    ) -> Vec<Result<Option<Slot>, Full>> {
-        glyphs
-            .iter()
-            .map(|&id| {
-                if let Some(slot) = self.slots.get(&id) {
-                    return Ok(*slot);
-                }
+    ) -> bool {
+        let mut fit = true;
+        for &id in glyphs {
+            if self.slots.contains_key(&id) {
+                continue;
+            }
 
-                let Some(field) = field(id) else {
-                    self.slots.insert(id, None);
-                    return Ok(None);
-                };
+            let Some(field) = field(id) else {
+                self.slots.insert(id, None);
+                continue;
+            };
 
-                let position = self.shelves.insert(field.width, field.height).ok_or(Full)?;
-                let slot = Slot {
-                    position,
-                    size: [field.width, field.height],
-                    offset: field.offset,
-                };
-                write(&field, slot);
-                self.slots.insert(id, Some(slot));
-                Ok(Some(slot))
-            })
-            .collect()
+            let Some(position) = self.shelves.insert(field.width, field.height) else {
+                fit = false;
+                continue;
+            };
+            let slot = Slot {
+                position,
+                size: [field.width, field.height],
+                offset: field.offset,
+            };
+            write(&field, slot);
+            self.slots.insert(id, Some(slot));
+        }
+        fit
     }
 }
-
-/// There is no room left in the atlas.
-#[derive(Debug, PartialEq)]
-struct Full;
 
 #[cfg(test)]
 mod tests {
@@ -174,6 +175,18 @@ mod tests {
                 pixels: vec![0; (size * size) as usize],
             })
         }
+    }
+
+    /// Where each of `glyphs` is, after putting them in.
+    fn slots(
+        atlas: &mut Atlas,
+        glyphs: &[u64],
+        frame: u64,
+        field: impl Fn(u64) -> Option<DistanceField>,
+        write: impl FnMut(&DistanceField, Slot),
+    ) -> Vec<Option<Slot>> {
+        atlas.insert(glyphs, frame, field, write);
+        glyphs.iter().map(|&glyph| atlas.slot(glyph)).collect()
     }
 
     fn overlap(a: Slot, b: Slot) -> bool {
@@ -193,7 +206,7 @@ mod tests {
         let slots: Vec<Slot> = glyphs
             .chunks(100)
             .zip([30, 20, 45])
-            .flat_map(|(glyphs, size)| atlas.slots(glyphs, 0, field(size), |_, _| ()))
+            .flat_map(|(glyphs, size)| slots(&mut atlas, glyphs, 0, field(size), |_, _| ()))
             .map(|slot| slot.unwrap())
             .collect();
 
@@ -211,8 +224,8 @@ mod tests {
         let mut atlas = Atlas::default();
         let mut written = 0;
 
-        let first = atlas.slots(&[7, 7], 0, field(30), |_, _| written += 1);
-        let again = atlas.slots(&[7], 1, field(30), |_, _| written += 1);
+        let first = slots(&mut atlas, &[7, 7], 0, field(30), |_, _| written += 1);
+        let again = slots(&mut atlas, &[7], 1, field(30), |_, _| written += 1);
 
         assert_eq!(written, 1);
         assert_eq!(first[0], first[1]);
@@ -222,7 +235,7 @@ mod tests {
     #[test]
     fn a_glyph_with_nothing_to_draw_has_no_slot() {
         let mut atlas = Atlas::default();
-        assert_eq!(atlas.slots(&[0], 0, field(30), |_, _| ()), vec![None]);
+        assert_eq!(slots(&mut atlas, &[0], 0, field(30), |_, _| ()), vec![None]);
     }
 
     /// How many fields `size` pixels wide and high fit in the atlas.
@@ -235,14 +248,13 @@ mod tests {
         let mut atlas = Atlas::default();
         let all: Vec<u64> = (1..=room_for(100) as u64).collect();
         assert!(
-            atlas
-                .slots(&all, 0, field(100), |_, _| ())
+            slots(&mut atlas, &all, 0, field(100), |_, _| ())
                 .iter()
                 .all(Option::is_some)
         );
 
         let more = room_for(100) as u64 + 1;
-        let slots = atlas.slots(&[more], 1, field(100), |_, _| ());
+        let slots = slots(&mut atlas, &[more], 1, field(100), |_, _| ());
 
         assert_eq!(slots[0].unwrap().position, [0, 0]);
         assert_eq!(atlas.slots.len(), 1);
@@ -254,11 +266,11 @@ mod tests {
     fn a_full_atlas_is_not_emptied_in_the_frame_it_is_used() {
         let mut atlas = Atlas::default();
         let all: Vec<u64> = (1..=room_for(100) as u64).collect();
-        let before = atlas.slots(&all, 0, field(100), |_, _| ());
+        let before = slots(&mut atlas, &all, 0, field(100), |_, _| ());
 
         let more = room_for(100) as u64 + 1;
         assert_eq!(
-            atlas.slots(&[1, more], 0, field(100), |_, _| ()),
+            slots(&mut atlas, &[1, more], 0, field(100), |_, _| ()),
             vec![before[0], None]
         );
     }

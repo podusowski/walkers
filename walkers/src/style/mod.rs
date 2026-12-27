@@ -11,8 +11,8 @@ use thiserror::Error;
 
 use crate::{
     expression::Context,
-    render::drawable::{Font, Fonts},
     styled_sources::Drawn,
+    text::{Font, Fonts},
 };
 
 /// Style for rendering vector maps.

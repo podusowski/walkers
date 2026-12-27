@@ -1,7 +1,7 @@
 use ecolor::Color32;
 use emath::{Pos2, Rect, Vec2, pos2};
 
-pub use crate::text::{Font, Fonts, Glyph};
+use crate::text::{Fonts, Glyph};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Vertex {
@@ -83,7 +83,7 @@ pub struct GlyphRun {
     pub color: Color32,
     pub halo_color: Color32,
 
-    /// How far the halo reaches out from the glyphs, in screen pixels. Zero for no halo.
+    /// How far the halo reaches out from the glyphs, in screen pixels. No halo unless above zero.
     pub halo_width: f32,
 
     /// How far the halo's edge fades out over, in screen pixels.

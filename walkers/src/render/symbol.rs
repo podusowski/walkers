@@ -8,9 +8,10 @@ use log::warn;
 use crate::{
     Drawables,
     expression::Context,
-    render::{Geometry, Line, drawable::Fonts, fill, line},
+    render::{Geometry, Line, fill, line},
     style::{IconGeometry, IconShape, Layout, Paint},
     symbol::{Placement, Symbol, Text},
+    text::Fonts,
 };
 
 /// What a symbol layer of `layout` and `paint` puts on the geometry: a text in `fonts`, the icon

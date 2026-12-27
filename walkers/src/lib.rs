@@ -74,7 +74,7 @@ pub use plugin::Plugin;
 pub use position::{Pixels, Position, lat_lon, lon_lat};
 pub use projection::{MercatorProjection, Projection, Projector};
 #[cfg(feature = "vector")]
-pub use render::drawable::{Drawable, Font, Fonts, Glyph, GlyphRun, Line, Mesh, Vertex};
+pub use render::drawable::{Drawable, GlyphRun, Line, Mesh, Vertex};
 #[cfg(feature = "vector")]
 pub use render::{
     fill::render as render_fill, fill::tessellate_polygon, line::render as render_line,
@@ -94,7 +94,7 @@ pub use styled_sources::StyledSources;
 #[cfg(feature = "vector")]
 pub use symbol::{Anchor, Placed, Placement, Symbol, Text, place_symbols};
 #[cfg(feature = "vector")]
-pub use text::InvalidFont;
+pub use text::{Font, Fonts, Glyph, InvalidFont};
 pub use tiles::http::{HttpSource, HttpTiles};
 #[cfg(feature = "pmtiles")]
 pub use tiles::pmtiles::{PmTiles, PmTilesSource};

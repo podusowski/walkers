@@ -1,10 +1,11 @@
 use egui::{Color32, Pos2, Rect, Vec2, vec2};
 use emath::TSTransform;
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 use crate::{
     Drawables, ZOrder,
-    render::drawable::{Fonts, GlyphRun},
+    render::drawable::GlyphRun,
+    text::{Fonts, LaidOut},
 };
 
 /// What the label names, which decides whether it may be said again nearby. Mirrors MapLibre's
@@ -344,7 +345,7 @@ impl PlacedSymbols {
 
 /// The text laid out at `position`: the area it takes, and its glyphs. `None` where it is wider
 /// than it may be.
-fn lay_out(text: &Text, position: Pos2) -> Option<(OrientedRect, GlyphRun)> {
+fn lay_out(text: &Text, position: Pos2) -> Option<(OrientedRect, Arc<LaidOut>, Pos2)> {
     let laid_out = crate::text::lay_out(&text.text, text.font_size, &text.fonts);
 
     if text
@@ -362,23 +363,23 @@ fn lay_out(text: &Text, position: Pos2) -> Option<(OrientedRect, GlyphRun)> {
         laid_out.size + Vec2::splat(2.0 * text.padding),
     );
 
-    let has_halo = text.halo_width > 0.0 && text.halo_color.a() > 0;
+    Some((area, laid_out, origin))
+}
 
-    Some((
-        area,
-        GlyphRun {
-            glyphs: laid_out.glyphs.clone(),
-            fonts: text.fonts.clone(),
-            origin,
-            angle: text.angle,
-            size: laid_out.size,
-            font_size: text.font_size,
-            color: text.text_color,
-            halo_color: text.halo_color,
-            halo_width: if has_halo { text.halo_width } else { 0.0 },
-            halo_blur: text.halo_blur.max(0.0),
-        },
-    ))
+/// `text`, laid out as `laid_out`, with its top-left corner at `origin`.
+fn glyph_run(text: &Text, laid_out: &LaidOut, origin: Pos2) -> GlyphRun {
+    GlyphRun {
+        glyphs: laid_out.glyphs.clone(),
+        fonts: text.fonts.clone(),
+        origin,
+        angle: text.angle,
+        size: laid_out.size,
+        font_size: text.font_size,
+        color: text.text_color,
+        halo_color: text.halo_color,
+        halo_width: text.halo_width,
+        halo_blur: text.halo_blur,
+    }
 }
 
 /// The icon moved onto `position`, and the area it takes there.
@@ -415,7 +416,7 @@ fn place_symbol(symbol: Symbol, placed_symbols: &mut PlacedSymbols) -> Option<Pl
 
     let areas: Vec<_> = laid_out_text
         .iter()
-        .map(|(area, _)| *area)
+        .map(|(area, _, _)| *area)
         .chain(laid_out_icon.iter().map(|(area, _)| *area))
         .collect();
 
@@ -428,7 +429,9 @@ fn place_symbol(symbol: Symbol, placed_symbols: &mut PlacedSymbols) -> Option<Pl
     }
 
     Some(Placed {
-        text: laid_out_text.map(|(_, glyphs)| glyphs),
+        text: text
+            .zip(laid_out_text)
+            .map(|(text, (_, laid_out, origin))| glyph_run(&text, &laid_out, origin)),
         icon: laid_out_icon.map(|(_, icon)| icon),
     })
 }
@@ -529,12 +532,6 @@ mod tests {
         assert_eq!(glyphs.halo_color, Color32::WHITE);
         assert_eq!(glyphs.halo_width, 1.5);
         assert_eq!(glyphs.halo_blur, 2.);
-    }
-
-    #[test]
-    fn a_see_through_halo_is_no_halo() {
-        let text = label("Ślęża").with_halo(Color32::TRANSPARENT, 1.5);
-        assert_eq!(placed(pos2(100., 100.), text).halo_width, 0.);
     }
 
     #[test]

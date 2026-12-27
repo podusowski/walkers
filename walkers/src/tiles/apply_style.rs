@@ -15,9 +15,10 @@ use crate::{SourceData, TileId, style::Style};
 use crate::{
     Drawable,
     expression::Context,
-    render::{self, Geometry, drawable::Fonts},
+    render::{self, Geometry},
     style::{Filter, Layout, Paint, SourceLayer, StyleLayer},
     symbol::Symbol,
+    text::Fonts,
 };
 #[cfg(feature = "vector")]
 use std::collections::HashMap;
@@ -429,7 +430,7 @@ fn warn_on_error(result: Result<(), render::Error>) {
 #[cfg(all(test, feature = "vector"))]
 mod tests {
     use super::*;
-    use crate::{DemEncoding, render::drawable::Font, render::hillshade::tests::ramp};
+    use crate::{DemEncoding, render::hillshade::tests::ramp, text::Font};
 
     fn style(layers: serde_json::Value) -> Style {
         serde_json::from_value(serde_json::json!({ "layers": layers })).unwrap()

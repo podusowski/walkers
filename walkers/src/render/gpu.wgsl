@@ -160,22 +160,22 @@ struct GlyphOut {
 
     // Where in the label this is, before turning, in field pixels.
     @location(0) field: vec2<f32>,
+    // Of the text, or of its halo.
     @location(1) color: vec4<f32>,
-    @location(2) halo_color: vec4<f32>,
 
     // How many pixels one unit of the field's value is, where the edge is in pixels out from the
     // outline, whether this is the text rather than its halo, and how far the halo's edge fades
     // out over.
-    @location(3) @interpolate(flat) params: vec4<f32>,
+    @location(2) @interpolate(flat) params: vec4<f32>,
 
     // Up to three glyphs' fields: their corners in the atlas, and what to add to `field` to get
     // there.
-    @location(4) @interpolate(flat) slot_0: vec4<f32>,
-    @location(5) @interpolate(flat) slot_1: vec4<f32>,
-    @location(6) @interpolate(flat) slot_2: vec4<f32>,
-    @location(7) @interpolate(flat) shift_0: vec2<f32>,
-    @location(8) @interpolate(flat) shift_1: vec2<f32>,
-    @location(9) @interpolate(flat) shift_2: vec2<f32>,
+    @location(3) @interpolate(flat) slot_0: vec4<f32>,
+    @location(4) @interpolate(flat) slot_1: vec4<f32>,
+    @location(5) @interpolate(flat) slot_2: vec4<f32>,
+    @location(6) @interpolate(flat) shift_0: vec2<f32>,
+    @location(7) @interpolate(flat) shift_1: vec2<f32>,
+    @location(8) @interpolate(flat) shift_2: vec2<f32>,
 };
 
 @vertex
@@ -183,14 +183,13 @@ fn vs_glyph(
     @location(0) position: vec2<f32>,
     @location(1) field: vec2<f32>,
     @location(2) color: vec4<f32>,
-    @location(3) halo_color: vec4<f32>,
-    @location(4) params: vec4<f32>,
-    @location(5) slot_0: vec4<f32>,
-    @location(6) slot_1: vec4<f32>,
-    @location(7) slot_2: vec4<f32>,
-    @location(8) shift_0: vec2<f32>,
-    @location(9) shift_1: vec2<f32>,
-    @location(10) shift_2: vec2<f32>,
+    @location(3) params: vec4<f32>,
+    @location(4) slot_0: vec4<f32>,
+    @location(5) slot_1: vec4<f32>,
+    @location(6) slot_2: vec4<f32>,
+    @location(7) shift_0: vec2<f32>,
+    @location(8) shift_1: vec2<f32>,
+    @location(9) shift_2: vec2<f32>,
 ) -> GlyphOut {
     let point = position * settings.scale + settings.offset;
     let local = point - settings.viewport_origin;
@@ -204,7 +203,6 @@ fn vs_glyph(
     );
     out.field = field;
     out.color = color * settings.transparency;
-    out.halo_color = halo_color * settings.transparency;
     out.params = params;
     out.slot_0 = slot_0;
     out.slot_1 = slot_1;
@@ -215,15 +213,12 @@ fn vs_glyph(
     return out;
 }
 
-// The atlas's width and height in pixels. `ATLAS_SIZE` in `atlas.rs`.
-const ATLAS_SIZE: f32 = 1024.0;
-
 // One glyph's field at `field`, and nothing outside it.
 fn field_value(field: vec2<f32>, slot: vec4<f32>, shift: vec2<f32>) -> f32 {
     let at = field + shift;
     let inside = all(at >= slot.xy) && all(at <= slot.zw);
     // At level 0, as there are no others, which also lets it be read outside uniform control.
-    let value = textureSampleLevel(atlas, atlas_sampler, at / ATLAS_SIZE, 0.0).r;
+    let value = textureSampleLevel(atlas, atlas_sampler, at / vec2<f32>(textureDimensions(atlas)), 0.0).r;
     return select(0.0, value, inside);
 }
 
@@ -256,7 +251,7 @@ fn glyph_color(in: GlyphOut) -> vec4<f32> {
     // around the same edge.
     let fade = pixel + in.params.w;
     let halo = 1.0 - smoothstep(in.params.y - fade / 2.0, in.params.y + fade / 2.0, distance);
-    return in.halo_color * alpha_from_coverage(halo);
+    return in.color * alpha_from_coverage(halo);
 }
 
 @fragment

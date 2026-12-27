@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Weak};
 
 use egui_wgpu::wgpu;
@@ -11,8 +11,8 @@ use egui_wgpu::wgpu::{
 use emath::{Pos2, Rect, TSTransform, Vec2, vec2};
 
 use crate::render::atlas::{ATLAS_SIZE, Atlas, Slot};
-use crate::render::drawable::{Font, Glyph, GlyphRun};
-use crate::text::{FIELD_EM, SPREAD};
+use crate::render::drawable::GlyphRun;
+use crate::text::{FIELD_EM, Font, Glyph, SPREAD};
 use crate::{Drawable, Line};
 
 /// What the shader needs to put a tile's vertices on the screen.
@@ -66,8 +66,8 @@ struct GlyphVertex {
     /// Where in the label this is, before turning, in field pixels.
     field: [f32; 2],
 
+    /// Of the text, or of its halo.
     color: [u8; 4],
-    halo_color: [u8; 4],
 
     /// How many screen pixels one unit of the field's value is, where the edge is, in screen
     /// pixels out from the glyph's outline, 1 for the text or 0 for its halo, and how far the
@@ -131,8 +131,28 @@ fn glyph_vertices(
     let mut vertices = Vec::new();
     let mut indices = Vec::new();
 
+    // Each run's glyphs, in field pixels, which are the same size for all glyphs of a run.
+    let fields: Vec<Vec<GlyphField>> = runs
+        .iter()
+        .map(|run| {
+            let scale = run.font_size / FIELD_EM;
+            run.glyphs
+                .iter()
+                .filter_map(|glyph| {
+                    let slot = slot(run, glyph)?;
+                    Some(GlyphField {
+                        origin: glyph.position.to_vec2() / scale + slot.offset,
+                        size: vec2(slot.size[0] as f32, slot.size[1] as f32),
+                        slot_position: vec2(slot.position[0] as f32, slot.position[1] as f32),
+                        baseline: glyph.position.y,
+                    })
+                })
+                .collect()
+        })
+        .collect();
+
     for text in [false, true] {
-        for run in runs {
+        for (run, fields) in runs.iter().zip(&fields) {
             let has_halo = run.halo_width > 0. && run.halo_color.a() > 0;
             if !text && !has_halo {
                 continue;
@@ -150,10 +170,11 @@ fn glyph_vertices(
             let halo_blur = run
                 .halo_blur
                 .clamp(0., 2. * (reach - embolden - halo_width));
-            let params = if text {
-                [2. * SPREAD * scale, embolden, 1., 0.]
+            let (color, params) = if text {
+                (run.color, [2. * SPREAD * scale, embolden, 1., 0.])
             } else {
-                [2. * SPREAD * scale, embolden + halo_width, 0., halo_blur]
+                let edge = embolden + halo_width;
+                (run.halo_color, [2. * SPREAD * scale, edge, 0., halo_blur])
             };
 
             let (sin, cos) = run.angle.sin_cos();
@@ -170,8 +191,7 @@ fn glyph_vertices(
                     vertices.push(GlyphVertex {
                         position: [position.x, position.y],
                         field: [corner.x, corner.y],
-                        color: run.color.to_array(),
-                        halo_color: run.halo_color.to_array(),
+                        color: color.to_array(),
                         params,
                         slots: places.map(|(slot, _)| slot),
                         shifts: places.map(|(_, shift)| shift),
@@ -180,22 +200,8 @@ fn glyph_vertices(
                 indices.extend([first, first + 1, first + 2, first, first + 2, first + 3]);
             };
 
-            let fields: Vec<GlyphField> = run
-                .glyphs
-                .iter()
-                .filter_map(|glyph| {
-                    let slot = slot(run, glyph)?;
-                    Some(GlyphField {
-                        origin: glyph.position.to_vec2() / scale + slot.offset,
-                        size: vec2(slot.size[0] as f32, slot.size[1] as f32),
-                        slot_position: vec2(slot.position[0] as f32, slot.position[1] as f32),
-                        baseline: glyph.position.y,
-                    })
-                })
-                .collect();
-
             if text {
-                for field in &fields {
+                for field in fields {
                     quad(
                         field.origin,
                         field.origin + field.size,
@@ -618,19 +624,18 @@ impl GlyphAtlas {
         runs: &[GlyphRun],
         frame: u64,
     ) -> (Vec<GlyphVertex>, Vec<u32>) {
-        let fonts: HashMap<u64, &Font> = runs
+        let fonts: BTreeMap<u64, &Font> = runs
             .iter()
             .flat_map(|run| run.glyphs.iter().filter_map(|glyph| atlas_key(run, glyph)))
             .collect();
-        let mut keys: Vec<u64> = fonts.keys().copied().collect();
-        keys.sort_unstable();
+        let keys: Vec<u64> = fonts.keys().copied().collect();
 
         let field = |key: u64| {
             let font = fonts.get(&key)?;
             crate::text::distance_field(font, key as u32)
         };
         let texture = &self.texture;
-        let slots = self.atlas.slots(&keys, frame, field, |field, slot| {
+        self.atlas.insert(&keys, frame, field, |field, slot| {
             queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
                     texture,
@@ -656,10 +661,9 @@ impl GlyphAtlas {
             );
         });
 
-        let slots: HashMap<u64, Option<Slot>> = keys.into_iter().zip(slots).collect();
         glyph_vertices(runs, |run, glyph| {
             let (key, _) = atlas_key(run, glyph)?;
-            slots.get(&key).copied().flatten()
+            self.atlas.slot(key)
         })
     }
 }
@@ -848,14 +852,13 @@ impl Renderer {
                 0 => Float32x2,
                 1 => Float32x2,
                 2 => Unorm8x4,
-                3 => Unorm8x4,
+                3 => Float32x4,
                 4 => Float32x4,
                 5 => Float32x4,
                 6 => Float32x4,
-                7 => Float32x4,
+                7 => Float32x2,
                 8 => Float32x2,
                 9 => Float32x2,
-                10 => Float32x2,
             ],
             std::mem::size_of::<GlyphVertex>() as u64,
         );
@@ -1027,7 +1030,8 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render::drawable::{Fonts, Line};
+    use crate::render::drawable::Line;
+    use crate::text::Fonts;
     use ecolor::Color32;
     use emath::pos2;
 

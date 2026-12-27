@@ -2,7 +2,7 @@
 
 use std::{
     fmt,
-    hash::{BuildHasher as _, BuildHasherDefault, DefaultHasher},
+    hash::{BuildHasher as _, BuildHasherDefault, DefaultHasher, Hash, Hasher},
     num::NonZeroUsize,
     sync::{
         Arc, LazyLock, Mutex,
@@ -72,7 +72,7 @@ impl Font {
     }
 
     /// The font file's bytes.
-    pub fn bytes(&self) -> &[u8] {
+    pub(crate) fn bytes(&self) -> &[u8] {
         (*self.0.bytes).as_ref()
     }
 
@@ -106,9 +106,15 @@ impl PartialEq for Font {
     }
 }
 
+impl Hash for Font {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.id().hash(state);
+    }
+}
+
 /// Fonts to draw a label with. A character is taken from the first one which has it, and lines are
 /// as high as in the first.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Hash)]
 pub struct Fonts(Arc<[Font]>);
 
 impl Fonts {
@@ -165,9 +171,8 @@ static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(|| Mutex::new(LruCache::new
 /// Nothing wraps.
 pub(crate) fn lay_out(text: &str, font_size: f32, fonts: &Fonts) -> Arc<LaidOut> {
     let size_bits = font_size.to_bits();
-    let ids: Vec<u64> = fonts.iter().map(Font::id).collect();
     // A fixed hasher, so that a hash means the same on every call.
-    let key = BuildHasherDefault::<DefaultHasher>::default().hash_one((text, size_bits, ids));
+    let key = BuildHasherDefault::<DefaultHasher>::default().hash_one((text, size_bits, fonts));
 
     let Ok(mut cache) = CACHE.lock() else {
         return Arc::new(lay_out_uncached(text, font_size, fonts));
