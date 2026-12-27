@@ -8,28 +8,35 @@ use log::warn;
 use crate::{
     Drawables,
     expression::Context,
-    render::{Geometry, Line, fill, line},
+    render::{Geometry, Line, drawable::Fonts, fill, line},
     style::{IconGeometry, IconShape, Layout, Paint},
     symbol::{Placement, Symbol, Text},
 };
 
-/// What a symbol layer of `layout` and `paint` puts on the geometry: a text, the icon it names
-/// out of `icons`, or both. Icons are put only on points.
+/// What a symbol layer of `layout` and `paint` puts on the geometry: a text in `fonts`, the icon
+/// it names out of `icons`, or both. Icons are put only on points.
+#[allow(clippy::too_many_arguments)]
 pub fn render(
     geometry: &Geometry<f32>,
     context: &Context,
     layout: &Layout,
     paint: &Option<Paint>,
     icons: &HashMap<String, Drawables>,
+    fonts: &Fonts,
     min_zoom: Option<f32>,
     layer: usize,
 ) -> Vec<Symbol> {
     let mut symbols = match geometry {
-        Geometry::Point(point) => {
-            label_points(std::slice::from_ref(point), context, layout, paint, icons)
-        }
+        Geometry::Point(point) => label_points(
+            std::slice::from_ref(point),
+            context,
+            layout,
+            paint,
+            icons,
+            fonts,
+        ),
         Geometry::MultiPoint(multi_point) => {
-            label_points(&multi_point.0, context, layout, paint, icons)
+            label_points(&multi_point.0, context, layout, paint, icons, fonts)
         }
         Geometry::LineString(line_string) => on_line_strings(
             std::slice::from_ref(line_string),
@@ -37,9 +44,10 @@ pub fn render(
             layout,
             paint,
             icons,
+            fonts,
         ),
         Geometry::MultiLineString(multi_line_string) => {
-            on_line_strings(&multi_line_string.0, context, layout, paint, icons)
+            on_line_strings(&multi_line_string.0, context, layout, paint, icons, fonts)
         }
         _ => Vec::new(),
     };
@@ -93,12 +101,15 @@ fn label_points(
     layout: &Layout,
     paint: &Option<Paint>,
     icons: &HashMap<String, Drawables>,
+    fonts: &Fonts,
 ) -> Vec<Symbol> {
     let text = layout.text(context).map(|text| {
         let text_size = evaluate_text_size(layout, context);
-        let (halo_color, halo_width) = evaluate_halo(paint, context);
+        let (halo_color, halo_width, halo_blur) = evaluate_halo(paint, context);
         Text::new(text, text_size, evaluate_text_color(paint, context), 0.0)
             .with_halo(halo_color, halo_width)
+            .with_halo_blur(halo_blur)
+            .with_fonts(fonts.clone())
             .with_padding(evaluate_text_padding(layout, context))
             .with_anchor(layout.anchor(context), layout.offset(context) * text_size)
     });
@@ -125,8 +136,9 @@ fn on_line_strings(
     layout: &Layout,
     paint: &Option<Paint>,
     icons: &HashMap<String, Drawables>,
+    fonts: &Fonts,
 ) -> Vec<Symbol> {
-    let mut symbols = label_line_strings(line_strings, context, layout, paint);
+    let mut symbols = label_line_strings(line_strings, context, layout, paint, fonts);
 
     if let Some(icon) = layout.icon_image(context).and_then(|name| icons.get(&name)) {
         let spacing = evaluate_symbol_spacing(layout, context);
@@ -183,6 +195,7 @@ fn label_line_strings(
     context: &Context,
     layout: &Layout,
     paint: &Option<Paint>,
+    fonts: &Fonts,
 ) -> Vec<Symbol> {
     let Some(text) = layout.text(context) else {
         return Vec::new();
@@ -190,7 +203,7 @@ fn label_line_strings(
 
     let text_size = evaluate_text_size(layout, context);
     let text_color = evaluate_text_color(paint, context);
-    let (halo_color, halo_width) = evaluate_halo(paint, context);
+    let (halo_color, halo_width, halo_blur) = evaluate_halo(paint, context);
     let padding = evaluate_text_padding(layout, context);
 
     line_strings
@@ -205,6 +218,8 @@ fn label_line_strings(
                 Symbol::new(pos2(mid_point.x(), mid_point.y())).with_text(
                     Text::new(text.clone(), text_size, text_color, angle)
                         .with_halo(halo_color, halo_width)
+                        .with_halo_blur(halo_blur)
+                        .with_fonts(fonts.clone())
                         .with_placement(Placement::Line)
                         .with_max_width(Some(length(&line)))
                         .with_padding(padding),
@@ -259,15 +274,16 @@ fn evaluate_text_size(layout: &Layout, context: &Context) -> f32 {
         .unwrap_or(12.0)
 }
 
-/// A halo is only drawn where the style asks for one; the spec has no width by default.
-fn evaluate_halo(paint: &Option<Paint>, context: &Context) -> (Color32, f32) {
+/// The halo's colour, width and blur. A halo is only drawn where the style asks for one; the spec
+/// has no width by default.
+fn evaluate_halo(paint: &Option<Paint>, context: &Context) -> (Color32, f32, f32) {
     let Some(paint) = paint else {
-        return (Color32::TRANSPARENT, 0.0);
+        return (Color32::TRANSPARENT, 0.0, 0.0);
     };
 
     let color = match &paint.text_halo_color {
         Some(color) => color.evaluate(context),
-        None => return (Color32::TRANSPARENT, 0.0),
+        None => return (Color32::TRANSPARENT, 0.0, 0.0),
     };
 
     let width = match &paint.text_halo_width {
@@ -275,7 +291,12 @@ fn evaluate_halo(paint: &Option<Paint>, context: &Context) -> (Color32, f32) {
         None => 0.0,
     };
 
-    (color, width)
+    let blur = match &paint.text_halo_blur {
+        Some(blur) => blur.evaluate(context),
+        None => 0.0,
+    };
+
+    (color, width, blur)
 }
 
 fn evaluate_text_color(paint: &Option<Paint>, context: &Context) -> Color32 {
@@ -305,6 +326,10 @@ mod tests {
     use emath::TSTransform;
     use std::collections::HashMap;
     fn label(geometry: Geometry<f32>) -> Vec<Symbol> {
+        label_with_paint(geometry, &None)
+    }
+
+    fn label_with_paint(geometry: Geometry<f32>, paint: &Option<Paint>) -> Vec<Symbol> {
         let context = Context::new(
             geometry_type_to_str(&geometry).to_string(),
             HashMap::from([("name".to_string(), serde_json::Value::from("Śnieżka"))]),
@@ -320,11 +345,30 @@ mod tests {
             &geometry,
             &context,
             &layout,
-            &None,
+            paint,
             &HashMap::new(),
+            &crate::style::DEFAULT_FONTS,
             None,
             0,
         )
+    }
+
+    #[test]
+    fn a_halo_is_as_the_style_says() {
+        use crate::style::{Color, Float, json};
+
+        let paint = Some(Paint {
+            text_halo_color: Some(Color(json!("#ffffff"))),
+            text_halo_width: Some(Float(json!(1.5))),
+            text_halo_blur: Some(Float(json!(2.0))),
+            ..Default::default()
+        });
+        let symbols = label_with_paint(Geometry::Point(geo_types::Point::new(1.0, 2.0)), &paint);
+        let text = symbols[0].text.as_ref().unwrap();
+
+        assert_eq!(text.halo_color, Color32::WHITE);
+        assert_eq!(text.halo_width, 1.5);
+        assert_eq!(text.halo_blur, 2.0);
     }
 
     fn texts(symbols: &[Symbol]) -> Vec<&str> {
@@ -357,17 +401,26 @@ mod tests {
         };
         let icons = HashMap::from([("arrow".to_string(), arrow())]);
 
-        render(&geometry, &context, &layout, &None, &icons, None, 0)
-            .into_iter()
-            .map(|symbol| {
-                let icon = symbol.icon.expect("an icon");
-                let tip = match icon.drawables.as_slice() {
-                    [crate::Drawable::Lines(lines)] => lines[0].points[1],
-                    other => panic!("expected the arrow's line, got {other:?}"),
-                };
-                (symbol.position, tip)
-            })
-            .collect()
+        render(
+            &geometry,
+            &context,
+            &layout,
+            &None,
+            &icons,
+            &crate::style::DEFAULT_FONTS,
+            None,
+            0,
+        )
+        .into_iter()
+        .map(|symbol| {
+            let icon = symbol.icon.expect("an icon");
+            let tip = match icon.drawables.as_slice() {
+                [crate::Drawable::Lines(lines)] => lines[0].points[1],
+                other => panic!("expected the arrow's line, got {other:?}"),
+            };
+            (symbol.position, tip)
+        })
+        .collect()
     }
 
     fn assert_near(actual: &[(Pos2, Pos2)], expected: &[(Pos2, Pos2)]) {
@@ -455,18 +508,13 @@ mod tests {
     /// hold it, the label keeping its size while the map is zoomed.
     #[test]
     fn a_street_name_waits_until_the_street_is_long_enough_to_hold_it() {
-        let ctx = egui::Context::default();
-        // Fonts only exist once a pass has been run.
-        let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
-        output.textures_delta.clear();
-
         let line_string =
             geo_types::LineString::from(vec![(0.0f32, 0.0f32), (10.0, 0.0), (10.0, 30.0)]);
         let symbols = label(Geometry::LineString(line_string));
 
         let placed = |scaling: f32| {
             let symbols = transformed_symbols(&symbols, TSTransform::from_scaling(scaling), 0.);
-            place_symbols(symbols, &ctx).len()
+            place_symbols(symbols).len()
         };
 
         assert_eq!(placed(1.), 0);
@@ -486,7 +534,16 @@ mod tests {
         }))
         .unwrap();
 
-        let symbols = render(&point, &context, &layout, &None, &HashMap::new(), None, 0);
+        let symbols = render(
+            &point,
+            &context,
+            &layout,
+            &None,
+            &HashMap::new(),
+            &crate::style::DEFAULT_FONTS,
+            None,
+            0,
+        );
 
         match symbols.as_slice() {
             [

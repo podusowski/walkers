@@ -18,14 +18,6 @@ const OPENMAPTILES_TILE: &[u8] = include_bytes!("wroclaw-14-8967-5477-openmaptil
 const ZOOM: u8 = 14;
 const TILE_SIZE: u32 = 512;
 
-fn context() -> egui::Context {
-    let ctx = egui::Context::default();
-    // Fonts only exist once a pass has been run.
-    let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
-    output.textures_delta.clear();
-    ctx
-}
-
 /// The tile's labels, repeated over `n` × `n` tiles.
 fn labels(n: usize) -> Vec<Symbol> {
     let style = Waymark::new(Palette::dark()).build();
@@ -47,13 +39,12 @@ fn labels(n: usize) -> Vec<Symbol> {
 }
 
 fn bench_place_texts(c: &mut Criterion) {
-    let ctx = context();
     let mut group = c.benchmark_group("place_texts");
 
     for n in [2, 4] {
         let texts = labels(n);
         group.bench_function(format!("{n}x{n} tiles, {} labels", texts.len()), |b| {
-            b.iter(|| place_symbols(black_box(texts.clone()), &ctx))
+            b.iter(|| place_symbols(black_box(texts.clone())))
         });
     }
 

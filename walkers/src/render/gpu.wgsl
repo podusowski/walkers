@@ -149,3 +149,123 @@ fn fs_line_linear_framebuffer(in: LineOut) -> @location(0) vec4<f32> {
     let faded = in.color * line_alpha(in);
     return vec4<f32>(linear_from_gamma(faded.rgb), faded.a);
 }
+
+// Text, and the halos around it, from the glyphs' distance fields.
+
+@group(1) @binding(0) var atlas: texture_2d<f32>;
+@group(1) @binding(1) var atlas_sampler: sampler;
+
+struct GlyphOut {
+    @builtin(position) position: vec4<f32>,
+
+    // Where in the label this is, before turning, in field pixels.
+    @location(0) field: vec2<f32>,
+    @location(1) color: vec4<f32>,
+    @location(2) halo_color: vec4<f32>,
+
+    // How many pixels one unit of the field's value is, where the edge is in pixels out from the
+    // outline, whether this is the text rather than its halo, and how far the halo's edge fades
+    // out over.
+    @location(3) @interpolate(flat) params: vec4<f32>,
+
+    // Up to three glyphs' fields: their corners in the atlas, and what to add to `field` to get
+    // there.
+    @location(4) @interpolate(flat) slot_0: vec4<f32>,
+    @location(5) @interpolate(flat) slot_1: vec4<f32>,
+    @location(6) @interpolate(flat) slot_2: vec4<f32>,
+    @location(7) @interpolate(flat) shift_0: vec2<f32>,
+    @location(8) @interpolate(flat) shift_1: vec2<f32>,
+    @location(9) @interpolate(flat) shift_2: vec2<f32>,
+};
+
+@vertex
+fn vs_glyph(
+    @location(0) position: vec2<f32>,
+    @location(1) field: vec2<f32>,
+    @location(2) color: vec4<f32>,
+    @location(3) halo_color: vec4<f32>,
+    @location(4) params: vec4<f32>,
+    @location(5) slot_0: vec4<f32>,
+    @location(6) slot_1: vec4<f32>,
+    @location(7) slot_2: vec4<f32>,
+    @location(8) shift_0: vec2<f32>,
+    @location(9) shift_1: vec2<f32>,
+    @location(10) shift_2: vec2<f32>,
+) -> GlyphOut {
+    let point = position * settings.scale + settings.offset;
+    let local = point - settings.viewport_origin;
+
+    var out: GlyphOut;
+    out.position = vec4<f32>(
+        2.0 * local.x / settings.viewport_size.x - 1.0,
+        1.0 - 2.0 * local.y / settings.viewport_size.y,
+        0.0,
+        1.0,
+    );
+    out.field = field;
+    out.color = color * settings.transparency;
+    out.halo_color = halo_color * settings.transparency;
+    out.params = params;
+    out.slot_0 = slot_0;
+    out.slot_1 = slot_1;
+    out.slot_2 = slot_2;
+    out.shift_0 = shift_0;
+    out.shift_1 = shift_1;
+    out.shift_2 = shift_2;
+    return out;
+}
+
+// The atlas's width and height in pixels. `ATLAS_SIZE` in `atlas.rs`.
+const ATLAS_SIZE: f32 = 1024.0;
+
+// One glyph's field at `field`, and nothing outside it.
+fn field_value(field: vec2<f32>, slot: vec4<f32>, shift: vec2<f32>) -> f32 {
+    let at = field + shift;
+    let inside = all(at >= slot.xy) && all(at <= slot.zw);
+    // At level 0, as there are no others, which also lets it be read outside uniform control.
+    let value = textureSampleLevel(atlas, atlas_sampler, at / ATLAS_SIZE, 0.0).r;
+    return select(0.0, value, inside);
+}
+
+// Thin strokes cover little of any pixel, and would look faint. egui's text makes them darker the
+// same way.
+fn alpha_from_coverage(coverage: f32) -> f32 {
+    return 2.0 * coverage - coverage * coverage;
+}
+
+fn glyph_color(in: GlyphOut) -> vec4<f32> {
+    // The nearest of the glyphs, which is the one with the highest value.
+    let value = max(
+        field_value(in.field, in.slot_0, in.shift_0),
+        max(field_value(in.field, in.slot_1, in.shift_1), field_value(in.field, in.slot_2, in.shift_2)),
+    );
+
+    // How far outside the outline this is, in pixels: below zero inside.
+    let distance = (0.5 - value) * in.params.x;
+
+    // How much the distance changes from one pixel to the next, so that edges fade over one pixel
+    // at any size and angle.
+    let pixel = max(length(vec2<f32>(dpdx(distance), dpdy(distance))), 0.0001);
+
+    if in.params.z > 0.5 {
+        let text = clamp(0.5 + (in.params.y - distance) / pixel, 0.0, 1.0);
+        return in.color * alpha_from_coverage(text);
+    }
+
+    // Without a blur, the halo's edge fades over one pixel, like the text's. A blur widens that,
+    // around the same edge.
+    let fade = pixel + in.params.w;
+    let halo = 1.0 - smoothstep(in.params.y - fade / 2.0, in.params.y + fade / 2.0, distance);
+    return in.halo_color * alpha_from_coverage(halo);
+}
+
+@fragment
+fn fs_glyph_gamma_framebuffer(in: GlyphOut) -> @location(0) vec4<f32> {
+    return glyph_color(in);
+}
+
+@fragment
+fn fs_glyph_linear_framebuffer(in: GlyphOut) -> @location(0) vec4<f32> {
+    let color = glyph_color(in);
+    return vec4<f32>(linear_from_gamma(color.rgb), color.a);
+}

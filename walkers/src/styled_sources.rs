@@ -585,7 +585,7 @@ mod tests {
                             drawables.transform * drawable.bounds(),
                             mesh.vertices[0].color,
                         )),
-                        crate::Drawable::Lines(_) => None,
+                        crate::Drawable::Lines(_) | crate::Drawable::Text(_) => None,
                     })
                     .collect(),
                 crate::canvas::Item::Raster(_) => Vec::new(),
@@ -720,7 +720,7 @@ mod tests {
                                 (points, line.width)
                             })
                             .collect(),
-                        crate::Drawable::Fill(_) => Vec::new(),
+                        crate::Drawable::Fill(_) | crate::Drawable::Text(_) => Vec::new(),
                     })
                     .collect::<Vec<_>>(),
                 crate::canvas::Item::Raster(_) => Vec::new(),

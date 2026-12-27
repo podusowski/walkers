@@ -56,6 +56,7 @@ fn gym_style() -> Style {
             ],
         )]
         .into(),
+        ..Default::default()
     }
 }
 

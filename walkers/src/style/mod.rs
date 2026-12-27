@@ -6,10 +6,14 @@ use egui::Color32;
 use log::warn;
 use serde::Deserialize;
 pub use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::LazyLock};
 use thiserror::Error;
 
-use crate::{expression::Context, styled_sources::Drawn};
+use crate::{
+    expression::Context,
+    render::drawable::{Font, Fonts},
+    styled_sources::Drawn,
+};
 
 /// Style for rendering vector maps.
 ///
@@ -26,6 +30,26 @@ pub struct Style {
     /// Icons, by name, each drawn as its shapes one over another.
     #[serde(default)]
     pub icons: HashMap<String, Vec<IconShape>>,
+
+    /// Fonts which layers name in their `text-font`. egui's default ones, unless set.
+    #[serde(skip, default = "default_fonts")]
+    pub fonts: Vec<Font>,
+}
+
+/// egui's default fonts: Ubuntu Light, then Noto Emoji and egui's emoji icons for what it lacks.
+pub(crate) static DEFAULT_FONTS: LazyLock<Fonts> = LazyLock::new(|| {
+    let font = |name: &str, bytes: &'static [u8]| {
+        Font::new(name, bytes).expect("egui's default fonts are readable")
+    };
+    Fonts::new([
+        font("Ubuntu Light", epaint_default_fonts::UBUNTU_LIGHT),
+        font("Noto Emoji", epaint_default_fonts::NOTO_EMOJI_REGULAR),
+        font("Emoji Icon Font", epaint_default_fonts::EMOJI_ICON),
+    ])
+});
+
+fn default_fonts() -> Vec<Font> {
+    DEFAULT_FONTS.iter().cloned().collect()
 }
 
 /// Draws raster tiles as they are, and nothing else.
@@ -37,6 +61,7 @@ impl Default for Style {
                 paint: Paint::default(),
             }],
             icons: HashMap::new(),
+            fonts: default_fonts(),
         }
     }
 }
@@ -49,6 +74,23 @@ impl Style {
         self.layers
             .iter()
             .map(|layer| (layer.source(), layer.drawn()))
+    }
+
+    /// Fonts which a layer of `layout` draws its text in: those it names, or all the style's if it
+    /// names none the style has.
+    pub(crate) fn fonts_of(&self, layout: &Layout) -> Fonts {
+        let named: Vec<Font> = layout
+            .font_names()
+            .into_iter()
+            .flatten()
+            .filter_map(|name| self.fonts.iter().find(|font| font.name() == name))
+            .cloned()
+            .collect();
+        if named.is_empty() {
+            Fonts::new(self.fonts.iter().cloned())
+        } else {
+            Fonts::new(named)
+        }
     }
 
     /// Paint of the background, which only the first layer can be.
@@ -247,6 +289,8 @@ pub struct Paint {
     pub text_halo_color: Option<Color>,
     /// <https://maplibre.org/maplibre-style-spec/layers/>#text-halo-width
     pub text_halo_width: Option<Float>,
+    /// How far the halo fades out over, in pixels.
+    pub text_halo_blur: Option<Float>,
     /// <https://maplibre.org/maplibre-style-spec/layers/>#raster-opacity
     pub raster_opacity: Option<Float>,
     /// <https://maplibre.org/maplibre-style-spec/layers/>#hillshade-illumination-direction
@@ -454,6 +498,8 @@ pub struct Layout {
     pub text_padding: Option<Float>,
     pub text_anchor: Option<Value>,
     pub text_offset: Option<Value>,
+    /// Names of the style's fonts to draw the text in, the first one first.
+    pub text_font: Option<Value>,
     /// Lower is placed first, among the symbols of the layer.
     pub symbol_sort_key: Option<Float>,
     /// Distance between icons along a line, in pixels.
@@ -463,6 +509,17 @@ pub struct Layout {
 impl Layout {
     pub fn text(&self, context: &Context) -> Option<String> {
         evaluate_string(self.text_field.as_ref()?, context)
+    }
+
+    /// Names in `text-font`, if it is a list of them.
+    fn font_names(&self) -> Option<impl Iterator<Item = &str>> {
+        let names = self.text_font.as_ref()?.as_array()?;
+        // Anything else is an expression, which is not supported.
+        if !names.iter().all(Value::is_string) {
+            warn!("Expected text font to be a list of names, got: {names:?}");
+            return None;
+        }
+        Some(names.iter().filter_map(Value::as_str))
     }
 
     pub fn icon_image(&self, context: &Context) -> Option<String> {
@@ -536,6 +593,19 @@ fn evaluate_string(value: &Value, context: &Context) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_style_draws_in_eguis_fonts_unless_told_otherwise() {
+        let parsed: Style = serde_json::from_value(json!({ "layers": [] })).unwrap();
+        for style in [
+            parsed,
+            Style::default(),
+            waymark::Waymark::new(waymark::Palette::light()).build(),
+        ] {
+            let names: Vec<&str> = style.fonts.iter().map(Font::name).collect();
+            assert_eq!(names, ["Ubuntu Light", "Noto Emoji", "Emoji Icon Font"]);
+        }
+    }
 
     #[test]
     fn test_style_parsing() {

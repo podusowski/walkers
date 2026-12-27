@@ -1,8 +1,11 @@
-use egui::{Color32, Pos2, Rect, Shape, Vec2, vec2};
+use egui::{Color32, Pos2, Rect, Vec2, vec2};
 use emath::TSTransform;
 use std::collections::HashMap;
 
-use crate::{Drawables, ZOrder};
+use crate::{
+    Drawables, ZOrder,
+    render::drawable::{Fonts, GlyphRun},
+};
 
 /// What the label names, which decides whether it may be said again nearby. Mirrors MapLibre's
 /// `symbol-placement`.
@@ -66,10 +69,15 @@ impl Anchor {
 #[derive(Debug, Clone)]
 pub struct Text {
     pub text: String,
+    pub fonts: Fonts,
     pub font_size: f32,
     pub text_color: Color32,
     pub halo_color: Color32,
     pub halo_width: f32,
+
+    /// How far the halo fades out over, in screen pixels.
+    pub halo_blur: f32,
+
     pub angle: f32,
     pub placement: Placement,
     pub padding: f32,
@@ -84,10 +92,12 @@ impl Text {
     pub fn new(text: String, font_size: f32, text_color: Color32, angle: f32) -> Self {
         Self {
             text,
+            fonts: crate::style::DEFAULT_FONTS.clone(),
             font_size,
             text_color,
             halo_color: Color32::TRANSPARENT,
             halo_width: 0.0,
+            halo_blur: 0.0,
             angle,
             placement: Placement::Point,
             padding: 0.0,
@@ -100,6 +110,16 @@ impl Text {
     pub fn with_halo(mut self, color: Color32, width: f32) -> Self {
         self.halo_color = color;
         self.halo_width = width;
+        self
+    }
+
+    pub fn with_fonts(mut self, fonts: Fonts) -> Self {
+        self.fonts = fonts;
+        self
+    }
+
+    pub fn with_halo_blur(mut self, blur: f32) -> Self {
+        self.halo_blur = blur;
         self
     }
 
@@ -185,21 +205,9 @@ impl Symbol {
 /// A [`Symbol`] as it is to be drawn, once placed.
 #[derive(Debug)]
 pub struct Placed {
-    pub text: Option<Shape>,
+    pub text: Option<GlyphRun>,
     pub icon: Option<Drawables>,
 }
-
-/// Where to stamp a copy of the text to fake an outline around it.
-const HALO_RING: [Vec2; 8] = [
-    Vec2 { x: 1.0, y: 0.0 },
-    Vec2 { x: 0.7, y: 0.7 },
-    Vec2 { x: 0.0, y: 1.0 },
-    Vec2 { x: -0.7, y: 0.7 },
-    Vec2 { x: -1.0, y: 0.0 },
-    Vec2 { x: -0.7, y: -0.7 },
-    Vec2 { x: 0.0, y: -1.0 },
-    Vec2 { x: 0.7, y: -0.7 },
-];
 
 /// The area a label takes on the screen: a rectangle, turned with the label.
 #[derive(Debug, Clone, Copy)]
@@ -334,70 +342,43 @@ impl PlacedSymbols {
     }
 }
 
-/// The text laid out at `position`: the area it takes, and the shape it is drawn as. `None` where
-/// it is wider than it may be.
-fn lay_out(text: &Text, position: Pos2, ctx: &egui::Context) -> Option<(OrientedRect, Shape)> {
-    use egui::epaint::TextShape;
-
-    // Lines of a label are centred on each other.
-    let mut layout_job = egui::text::LayoutJob {
-        halign: egui::Align::Center,
-        ..Default::default()
-    };
-
-    layout_job.append(
-        &text.text,
-        0.0,
-        egui::TextFormat {
-            font_id: egui::FontId::proportional(text.font_size),
-            color: text.text_color,
-            ..Default::default()
-        },
-    );
-
-    let galley = ctx.fonts_mut(|fonts| fonts.layout_job(layout_job));
+/// The text laid out at `position`: the area it takes, and its glyphs. `None` where it is wider
+/// than it may be.
+fn lay_out(text: &Text, position: Pos2) -> Option<(OrientedRect, GlyphRun)> {
+    let laid_out = crate::text::lay_out(&text.text, text.font_size, &text.fonts);
 
     if text
         .max_width
-        .is_some_and(|max_width| galley.size().x > max_width)
+        .is_some_and(|max_width| laid_out.size.x > max_width)
     {
         return None;
     }
 
-    let center = position + text.offset + rotated(text.anchor.to_center(galley.size()), text.angle);
-    // Centred lines put the galley's own origin in their middle, not at its top-left.
-    let top_left = OrientedRect::new(center, text.angle, galley.size()).top_left()
-        - rotated(galley.rect.min.to_vec2(), text.angle);
+    let center = position + text.offset + rotated(text.anchor.to_center(laid_out.size), text.angle);
+    let origin = OrientedRect::new(center, text.angle, laid_out.size).top_left();
     let area = OrientedRect::new(
         center,
         text.angle,
-        galley.size() + Vec2::splat(2.0 * text.padding),
+        laid_out.size + Vec2::splat(2.0 * text.padding),
     );
 
-    let on_top =
-        TextShape::new(top_left, galley.to_owned(), text.text_color).with_angle(text.angle);
+    let has_halo = text.halo_width > 0.0 && text.halo_color.a() > 0;
 
-    if text.halo_width <= 0.0 || text.halo_color.a() == 0 {
-        return Some((area, on_top.into()));
-    }
-
-    // Text cannot be stroked, so the halo is the same text stamped around it.
-    let mut shapes: Vec<Shape> = HALO_RING
-        .iter()
-        .map(|offset| {
-            TextShape::new(
-                top_left + *offset * text.halo_width,
-                galley.to_owned(),
-                text.halo_color,
-            )
-            .with_angle(text.angle)
-            .with_override_text_color(text.halo_color)
-            .into()
-        })
-        .collect();
-
-    shapes.push(on_top.into());
-    Some((area, Shape::Vec(shapes)))
+    Some((
+        area,
+        GlyphRun {
+            glyphs: laid_out.glyphs.clone(),
+            fonts: text.fonts.clone(),
+            origin,
+            angle: text.angle,
+            size: laid_out.size,
+            font_size: text.font_size,
+            color: text.text_color,
+            halo_color: text.halo_color,
+            halo_width: if has_halo { text.halo_width } else { 0.0 },
+            halo_blur: text.halo_blur.max(0.0),
+        },
+    ))
 }
 
 /// The icon moved onto `position`, and the area it takes there.
@@ -410,11 +391,7 @@ fn lay_out_icon(icon: Drawables, position: Pos2) -> (OrientedRect, Drawables) {
 
 /// Lay the symbol out, unless its text repeats a nearby one, or it would land on an area which is
 /// already taken.
-fn place_symbol(
-    symbol: Symbol,
-    ctx: &egui::Context,
-    placed_symbols: &mut PlacedSymbols,
-) -> Option<Placed> {
+fn place_symbol(symbol: Symbol, placed_symbols: &mut PlacedSymbols) -> Option<Placed> {
     let Symbol {
         position,
         text,
@@ -431,7 +408,7 @@ fn place_symbol(
     }
 
     let laid_out_text = match &text {
-        Some(text) => Some(lay_out(text, position, ctx)?),
+        Some(text) => Some(lay_out(text, position)?),
         None => None,
     };
     let laid_out_icon = icon.map(|icon| lay_out_icon(icon, position));
@@ -451,7 +428,7 @@ fn place_symbol(
     }
 
     Some(Placed {
-        text: laid_out_text.map(|(_, shape)| shape),
+        text: laid_out_text.map(|(_, glyphs)| glyphs),
         icon: laid_out_icon.map(|(_, icon)| icon),
     })
 }
@@ -476,13 +453,12 @@ pub(crate) fn in_placement_order(mut symbols: Vec<(ZOrder, Symbol)>) -> Vec<Symb
     symbols.into_iter().map(|(_, symbol)| symbol).collect()
 }
 
-pub fn place_symbols(symbols: Vec<Symbol>, ctx: &egui::Context) -> Vec<Placed> {
+pub fn place_symbols(symbols: Vec<Symbol>) -> Vec<Placed> {
     let mut placed_symbols = PlacedSymbols::default();
 
-    // Need to collect it to avoid deadlock caused by `Painter::extend` and `fonts_mut`.
     symbols
         .into_iter()
-        .filter_map(|symbol| place_symbol(symbol, ctx, &mut placed_symbols))
+        .filter_map(|symbol| place_symbol(symbol, &mut placed_symbols))
         .collect()
 }
 
@@ -491,14 +467,6 @@ mod tests {
     use super::*;
     use egui::pos2;
     use rand::{RngExt as _, SeedableRng as _, rngs::StdRng};
-
-    fn context() -> egui::Context {
-        let ctx = egui::Context::default();
-        // Fonts only exist once a pass has been run.
-        let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
-        output.textures_delta.clear();
-        ctx
-    }
 
     fn label(text: &str) -> Text {
         Text::new(text.into(), 12., Color32::BLACK, 0.)
@@ -521,69 +489,89 @@ mod tests {
             .collect()
     }
 
-    /// The text shape `text` is drawn as at `position`, with no halo to complicate it.
-    fn placed(position: Pos2, text: Text, ctx: &egui::Context) -> egui::epaint::TextShape {
-        match place_symbols(vec![at(position, text)], ctx).as_slice() {
+    /// The glyphs `text` is drawn as at `position`.
+    fn placed(position: Pos2, text: Text) -> GlyphRun {
+        match place_symbols(vec![at(position, text)]).as_slice() {
             [
                 Placed {
-                    text: Some(Shape::Text(shape)),
+                    text: Some(glyphs),
                     icon: None,
                 },
-            ] => shape.clone(),
+            ] => glyphs.clone(),
             other => panic!("expected a single text, got {other:?}"),
         }
     }
 
     /// Where the top-left corner of `text` lands once placed at (100, 100), and how big it is.
-    fn placed_top_left(text: Text, ctx: &egui::Context) -> (Pos2, Vec2) {
-        let shape = placed(pos2(100., 100.), text, ctx);
-        (
-            shape.pos + shape.galley.rect.min.to_vec2(),
-            shape.galley.size(),
-        )
+    fn placed_top_left(text: Text) -> (Pos2, Vec2) {
+        let glyphs = placed(pos2(100., 100.), text);
+        (glyphs.origin, glyphs.size)
     }
 
     /// Such as a peak's height under its name.
     #[test]
-    fn lines_of_a_label_are_centred_on_each_other() {
-        let ctx = context();
-        let text = label("Ślęża\n718 m");
-
-        let shape = placed(pos2(100., 100.), text.clone(), &ctx);
-        let [name, height] = &shape.galley.rows[..] else {
-            panic!("expected two lines, got {:?}", shape.galley.rows);
-        };
-        assert!((name.rect().center().x - height.rect().center().x).abs() < 0.5);
-
-        let (top_left, size) = placed_top_left(text, &ctx);
+    fn a_label_of_two_lines_is_centred_on_its_point() {
+        let (top_left, size) = placed_top_left(label("Ślęża\n718 m"));
         assert_eq!(top_left, pos2(100. - size.x / 2., 100. - size.y / 2.));
+        assert_eq!(size.y, placed_top_left(label("Ślęża")).1.y * 2.);
+    }
+
+    #[test]
+    fn a_label_is_drawn_as_it_says() {
+        let text = label("Ślęża")
+            .with_halo(Color32::WHITE, 1.5)
+            .with_halo_blur(2.);
+        let glyphs = placed(pos2(100., 100.), text);
+
+        assert_eq!(glyphs.glyphs.len(), "Ślęża".chars().count());
+        assert_eq!(glyphs.font_size, 12.);
+        assert_eq!(glyphs.color, Color32::BLACK);
+        assert_eq!(glyphs.halo_color, Color32::WHITE);
+        assert_eq!(glyphs.halo_width, 1.5);
+        assert_eq!(glyphs.halo_blur, 2.);
+    }
+
+    #[test]
+    fn a_see_through_halo_is_no_halo() {
+        let text = label("Ślęża").with_halo(Color32::TRANSPARENT, 1.5);
+        assert_eq!(placed(pos2(100., 100.), text).halo_width, 0.);
+    }
+
+    #[test]
+    fn a_turned_label_turns_around_its_point() {
+        let angle = std::f32::consts::FRAC_PI_2;
+        let (straight, size) = placed_top_left(label("Odra"));
+        let (turned, _) = placed_top_left(Text::new("Odra".into(), 12., Color32::BLACK, angle));
+
+        // A quarter turn clockwise, on a screen whose y goes down, puts the top-left corner
+        // at the top-right.
+        assert!((straight - pos2(100. - size.x / 2., 100. - size.y / 2.)).length() < 0.01);
+        assert!((turned - pos2(100. + size.y / 2., 100. - size.x / 2.)).length() < 0.01);
     }
 
     /// Such as the name of a peak, set under a symbol which stands on the peak itself.
     #[test]
     fn a_label_anchored_at_its_top_hangs_below_its_point() {
-        let ctx = context();
         let text = label("Ślęża");
 
-        let (centered, size) = placed_top_left(text.clone(), &ctx);
+        let (centered, size) = placed_top_left(text.clone());
         assert_eq!(centered, pos2(100. - size.x / 2., 100. - size.y / 2.));
 
-        let (hanging, _) = placed_top_left(text.with_anchor(Anchor::Top, Vec2::ZERO), &ctx);
+        let (hanging, _) = placed_top_left(text.with_anchor(Anchor::Top, Vec2::ZERO));
         assert_eq!(hanging, pos2(100. - size.x / 2., 100.));
     }
 
     #[test]
     fn a_label_is_moved_by_its_offset() {
-        let ctx = context();
         let text = label("Ślęża");
 
-        let (at_point, _) = placed_top_left(text.clone(), &ctx);
-        let (moved, _) = placed_top_left(text.with_anchor(Anchor::Center, vec2(5., 10.)), &ctx);
+        let (at_point, _) = placed_top_left(text.clone());
+        let (moved, _) = placed_top_left(text.with_anchor(Anchor::Center, vec2(5., 10.)));
         assert_eq!(moved, at_point + vec2(5., 10.));
     }
 
-    fn count_placed(symbols: Vec<Symbol>, ctx: &egui::Context) -> usize {
-        place_symbols(symbols, ctx).len()
+    fn count_placed(symbols: Vec<Symbol>) -> usize {
+        place_symbols(symbols).len()
     }
 
     #[test]
@@ -615,37 +603,33 @@ mod tests {
 
     #[test]
     fn a_street_name_is_not_repeated_within_the_repeat_distance() {
-        let ctx = context();
         let texts = column("Szczepankowice", MIN_REPEAT_DISTANCE / 2., Placement::Line);
 
-        assert_eq!(count_placed(texts, &ctx), 1);
+        assert_eq!(count_placed(texts), 1);
     }
 
     #[test]
     fn a_street_name_is_said_again_once_far_enough_away() {
-        let ctx = context();
         let texts = column("Szczepankowice", MIN_REPEAT_DISTANCE * 2., Placement::Line);
 
-        assert_eq!(count_placed(texts, &ctx), 2);
+        assert_eq!(count_placed(texts), 2);
     }
 
     #[test]
     fn different_street_names_may_sit_close_together() {
-        let ctx = context();
         let mut texts = column("Szczepankowice", MIN_REPEAT_DISTANCE / 2., Placement::Line);
         texts[1].text = Some(label("Wrocław").with_placement(Placement::Line));
 
-        assert_eq!(count_placed(texts, &ctx), 2);
+        assert_eq!(count_placed(texts), 2);
     }
 
     /// Two houses may well share a number, so unlike a street split into many features, they
     /// are not the same thing said twice.
     #[test]
     fn neighbouring_houses_keep_the_same_number() {
-        let ctx = context();
         let texts = column("5", MIN_REPEAT_DISTANCE / 2., Placement::Point);
 
-        assert_eq!(count_placed(texts, &ctx), 2);
+        assert_eq!(count_placed(texts), 2);
     }
 
     fn rect(x: f32, y: f32, w: f32, h: f32, angle: f32) -> OrientedRect {
@@ -758,7 +742,6 @@ mod tests {
     /// An empty label on a line of no length, whose slope, and so angle, is 0 / 0.
     #[test]
     fn a_label_with_no_angle_is_dropped_and_the_others_placed_as_without_it() {
-        let ctx = context();
         let no_angle = at(
             pos2(0., 0.),
             Text::new(String::new(), 12., Color32::BLACK, f32::NAN)
@@ -768,10 +751,7 @@ mod tests {
         let mut symbols = vec![no_angle];
         symbols.extend(grid_of_labels());
 
-        assert_eq!(
-            count_placed(symbols, &ctx),
-            count_placed(grid_of_labels(), &ctx)
-        );
+        assert_eq!(count_placed(symbols), count_placed(grid_of_labels()));
     }
 
     /// A square of `size`, standing on its middle.
@@ -789,9 +769,7 @@ mod tests {
 
     #[test]
     fn an_icon_is_drawn_where_it_stands() {
-        let ctx = context();
-
-        match place_symbols(vec![icon_at(pos2(100., 50.), 10.)], &ctx).as_slice() {
+        match place_symbols(vec![icon_at(pos2(100., 50.), 10.)]).as_slice() {
             [
                 Placed {
                     text: None,
@@ -807,28 +785,23 @@ mod tests {
 
     #[test]
     fn a_label_does_not_land_on_an_icon() {
-        let ctx = context();
         let label = at(pos2(100., 50.), label("Śnieżka"));
 
         assert_eq!(
-            count_placed(vec![icon_at(pos2(100., 50.), 10.), label.clone()], &ctx),
+            count_placed(vec![icon_at(pos2(100., 50.), 10.), label.clone()]),
             1
         );
-        assert_eq!(
-            count_placed(vec![icon_at(pos2(0., 0.), 10.), label], &ctx),
-            2
-        );
+        assert_eq!(count_placed(vec![icon_at(pos2(0., 0.), 10.), label]), 2);
     }
 
     /// Such as a peak whose name would land on another label, while its icon would not.
     #[test]
     fn an_icon_is_not_drawn_without_its_text() {
-        let ctx = context();
         let taken = at(pos2(100., 80.), label("Śnieżka"));
         let peak = icon_at(pos2(100., 50.), 10.)
             .with_text(label("Ślęża").with_anchor(Anchor::Top, vec2(0., 25.)));
 
-        assert_eq!(count_placed(vec![peak.clone()], &ctx), 1);
-        assert_eq!(count_placed(vec![taken, peak], &ctx), 1);
+        assert_eq!(count_placed(vec![peak.clone()]), 1);
+        assert_eq!(count_placed(vec![taken, peak]), 1);
     }
 }

@@ -1,5 +1,7 @@
 use ecolor::Color32;
-use emath::{Pos2, Rect, pos2};
+use emath::{Pos2, Rect, Vec2, pos2};
+
+pub use crate::text::{Font, Fonts, Glyph};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Vertex {
@@ -60,10 +62,53 @@ pub struct Line {
     pub dasharray: Vec<f32>,
 }
 
+/// A label, shaped and laid out with the font Walkers bundles.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GlyphRun {
+    pub glyphs: Vec<Glyph>,
+
+    /// What the glyphs are from.
+    pub fonts: Fonts,
+
+    /// Where the label's top-left corner is.
+    pub origin: Pos2,
+
+    /// How the label is turned around `origin`, in radians.
+    pub angle: f32,
+
+    /// Before turning.
+    pub size: Vec2,
+
+    pub font_size: f32,
+    pub color: Color32,
+    pub halo_color: Color32,
+
+    /// How far the halo reaches out from the glyphs, in screen pixels. Zero for no halo.
+    pub halo_width: f32,
+
+    /// How far the halo's edge fades out over, in screen pixels.
+    pub halo_blur: f32,
+}
+
+impl GlyphRun {
+    /// The label's corners, turned with it.
+    fn corners(&self) -> [Pos2; 4] {
+        let (sin, cos) = self.angle.sin_cos();
+        let turn = |x: f32, y: f32| self.origin + emath::vec2(x * cos - y * sin, x * sin + y * cos);
+        [
+            turn(0., 0.),
+            turn(self.size.x, 0.),
+            turn(self.size.x, self.size.y),
+            turn(0., self.size.y),
+        ]
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Drawable {
     Fill(Mesh),
     Lines(Vec<Line>),
+    Text(Vec<GlyphRun>),
 }
 
 impl Drawable {
@@ -93,10 +138,19 @@ impl Drawable {
                     })
                     .collect(),
             ),
+            Drawable::Text(runs) => Drawable::Text(
+                runs.iter()
+                    .map(|run| GlyphRun {
+                        origin: turn(run.origin),
+                        angle: run.angle + angle,
+                        ..run.clone()
+                    })
+                    .collect(),
+            ),
         }
     }
 
-    /// The area it covers, with lines taken as having no width.
+    /// The area it covers, with lines taken as having no width, and labels without their halos.
     pub(crate) fn bounds(&self) -> Rect {
         let mut bounds = Rect::NOTHING;
         match self {
@@ -108,6 +162,11 @@ impl Drawable {
             Drawable::Lines(lines) => {
                 for point in lines.iter().flat_map(|line| &line.points) {
                     bounds.extend_with(*point);
+                }
+            }
+            Drawable::Text(runs) => {
+                for corner in runs.iter().flat_map(GlyphRun::corners) {
+                    bounds.extend_with(corner);
                 }
             }
         }

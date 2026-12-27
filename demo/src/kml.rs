@@ -78,6 +78,7 @@ pub fn outgym_umea_layer(ctx: &egui::Context) -> StyledSources {
             ],
         )]
         .into(),
+        ..Default::default()
     };
 
     kml_layer(include_str!("../assets/utegym-umea.kml"), style, ctx)
