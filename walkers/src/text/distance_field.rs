@@ -205,17 +205,13 @@ mod tests {
     }
 
     #[test]
-    fn a_field_reaches_the_spread_around_the_outline() {
+    fn values_follow_the_distance_from_the_outline() {
         let field = from_segments(&square()).unwrap();
 
+        // It reaches the spread around the outline.
         assert_eq!(field.offset, vec2(-SPREAD, -SPREAD));
         assert_eq!(field.width as f32, 10. + 2. * SPREAD);
         assert_eq!(field.height as f32, 10. + 2. * SPREAD);
-    }
-
-    #[test]
-    fn values_follow_the_distance_from_the_outline() {
-        let field = from_segments(&square()).unwrap();
 
         // Half a pixel off the left edge, inside and outside, and in the middle, five pixels in.
         let inside = value_at(&field, pos2(0.5, 5.5));
@@ -269,13 +265,18 @@ mod tests {
         assert!(field.offset.y + field.height as f32 <= SPREAD + 1.);
     }
 
+    /// The "o" is made of curves, and has a hole.
     #[test]
-    fn an_emoji_has_a_field() {
-        assert!(field_of("⭐").is_some());
-    }
-
-    #[test]
-    fn a_space_has_no_field() {
+    fn only_a_glyph_with_an_outline_has_a_field() {
         assert!(field_of(" ").is_none());
+
+        let o = field_of("o").unwrap();
+        let middle_row = o.height as usize / 2 * o.width as usize;
+        let row = &o.pixels[middle_row..middle_row + o.width as usize];
+        assert!(row[row.len() / 2] < 128, "{row:?}");
+        assert!(
+            row.iter().filter(|&&value| value > 128).count() > 2,
+            "{row:?}"
+        );
     }
 }

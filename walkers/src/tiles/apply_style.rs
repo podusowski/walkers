@@ -610,19 +610,14 @@ mod tests {
             serde_json::json!({
                 "peak": [{ "fill": [[0, -5], [5, 5], [-5, 5]], "fill-color": "#ff0000" }]
             }),
-            Vec::new(),
             layout,
         )
     }
 
     /// A point of the `mountain_peak` layer, put through a symbol layer of `layout`, in a style
-    /// with those `icons` and `fonts`.
-    fn symbols_drawn_with(
-        icons: serde_json::Value,
-        fonts: Vec<Font>,
-        layout: serde_json::Value,
-    ) -> Vec<Symbol> {
-        let mut style: Style = serde_json::from_value(serde_json::json!({
+    /// with those `icons`.
+    fn symbols_drawn_with(icons: serde_json::Value, layout: serde_json::Value) -> Vec<Symbol> {
+        let style: Style = serde_json::from_value(serde_json::json!({
             "icons": icons,
             "layers": [{
                 "type": "symbol",
@@ -631,8 +626,11 @@ mod tests {
             }]
         }))
         .unwrap();
-        style.fonts = fonts;
+        symbols_drawn_in(&style)
+    }
 
+    /// A point of the `mountain_peak` layer, put through the first layer of `style`.
+    fn symbols_drawn_in(style: &Style) -> Vec<Symbol> {
         let features = Decoded::Features(vec![DecodedLayer {
             name: "mountain_peak".into(),
             features: vec![(
@@ -641,7 +639,7 @@ mod tests {
             )],
         }]);
 
-        match apply(features, &style, 0..1, TILE, 12, 256) {
+        match apply(features, style, 0..1, TILE, 12, 256) {
             Ok(Styled::Vector { symbols, .. }) => symbols,
             _ => panic!("expected drawables"),
         }
@@ -659,7 +657,6 @@ mod tests {
                     { "line": [[-6, -4], [6, 4]], "line-color": "#000000", "line-dasharray": [2, 1] }
                 ]
             }),
-            Vec::new(),
             serde_json::json!({ "icon-image": "unit" }),
         );
 
@@ -745,15 +742,21 @@ mod tests {
         assert!(symbols_drawn(serde_json::json!({ "icon-image": "volcano" })).is_empty());
     }
 
-    /// Fonts of the label which a symbol layer of `layout` puts on a peak, in a style with fonts
-    /// named "Hack" and "Wide Hack".
-    fn label_fonts(layout: serde_json::Value) -> Vec<String> {
-        let hack = Font::new("Hack", epaint_default_fonts::HACK_REGULAR).unwrap();
-        let wide = Font::new("Wide Hack", epaint_default_fonts::HACK_REGULAR).unwrap();
-        let mut layout = layout;
-        layout["text-field"] = "Śnieżka".into();
+    #[test]
+    fn a_label_is_drawn_in_the_fonts_its_layer_names() {
+        let mut style: Style = serde_json::from_value(serde_json::json!({
+            "layers": [{
+                "type": "symbol",
+                "source-layer": "mountain_peak",
+                "layout": { "text-field": "Śnieżka", "text-font": ["Hack"] }
+            }]
+        }))
+        .unwrap();
+        style
+            .fonts
+            .push(Font::new("Hack", epaint_default_fonts::HACK_REGULAR).unwrap());
 
-        let symbols = symbols_drawn_with(serde_json::json!({}), vec![hack, wide], layout);
+        let symbols = symbols_drawn_in(&style);
         let [
             Symbol {
                 text: Some(text), ..
@@ -762,41 +765,7 @@ mod tests {
         else {
             panic!("expected a single label, got {symbols:?}");
         };
-        text.fonts
-            .iter()
-            .map(|font| font.name().to_owned())
-            .collect()
-    }
-
-    #[test]
-    fn a_label_is_drawn_in_the_fonts_its_layer_names() {
-        let fonts = label_fonts(serde_json::json!({ "text-font": ["Wide Hack"] }));
-        assert_eq!(fonts, ["Wide Hack"]);
-    }
-
-    #[test]
-    fn a_label_of_a_layer_naming_no_fonts_is_drawn_in_all_of_the_styles() {
-        let fonts = label_fonts(serde_json::json!({}));
-        assert_eq!(fonts, ["Hack", "Wide Hack"]);
-    }
-
-    #[test]
-    fn a_font_the_style_does_not_have_is_skipped() {
-        let fonts = label_fonts(serde_json::json!({ "text-font": ["Noto Sans", "Hack"] }));
-        assert_eq!(fonts, ["Hack"]);
-    }
-
-    #[test]
-    fn a_layer_naming_only_fonts_the_style_does_not_have_is_drawn_in_all_of_the_styles() {
-        let fonts = label_fonts(serde_json::json!({ "text-font": ["Noto Sans"] }));
-        assert_eq!(fonts, ["Hack", "Wide Hack"]);
-    }
-
-    #[test]
-    fn a_layer_naming_fonts_by_an_expression_is_drawn_in_all_of_the_styles() {
-        let fonts = label_fonts(serde_json::json!({
-            "text-font": ["step", ["zoom"], ["literal", ["Hack"]], 10, ["literal", ["Wide Hack"]]]
-        }));
-        assert_eq!(fonts, ["Hack", "Wide Hack"]);
+        let names: Vec<&str> = text.fonts.iter().map(Font::name).collect();
+        assert_eq!(names, ["Hack"]);
     }
 }

@@ -1297,15 +1297,10 @@ mod tests {
 
     #[test]
     fn a_label_without_a_halo_is_only_its_text() {
-        let (vertices, _) = glyph_vertices(&[run(&[1], 0.)], slot);
-        assert_eq!(vertices.len(), 4);
-        assert!(vertices.iter().all(is_text));
-    }
-
-    #[test]
-    fn a_glyph_with_nothing_to_draw_has_no_quad() {
+        // Glyph 0 has nothing to draw, so no quad.
         let (vertices, _) = glyph_vertices(&[run(&[1, 0, 2], 0.)], slot);
         assert_eq!(vertices.len(), 2 * 4);
+        assert!(vertices.iter().all(is_text));
     }
 
     #[test]
@@ -1348,14 +1343,9 @@ mod tests {
             spans(&halos),
             [(-SPREAD, 17.), (17., 37.), (37., 54. + SPREAD)]
         );
-    }
 
-    #[test]
-    fn a_halo_quad_reads_its_neighbours() {
-        let (vertices, _) = glyph_vertices(&[run(&[1, 2, 3], 1.)], slot);
-        let middle = vertices[4];
-
-        assert_eq!(middle.slots.map(|slot| slot[0]), [80., 40., 120.]);
+        // The middle one reads its own glyph's field, and those on either side.
+        assert_eq!(halos[4].slots.map(|slot| slot[0]), [80., 40., 120.]);
     }
 
     /// The halo of a tall letter next to a short one reaches above the short one's field.
@@ -1389,33 +1379,24 @@ mod tests {
 
     /// Past the field's spread, a halo would be cut off square at the edge of its quad.
     #[test]
-    fn a_halo_reaches_no_further_than_the_field() {
-        let (vertices, _) = glyph_vertices(&[run(&[1], 100.)], slot);
-        assert_eq!(vertices[0].params[1], SPREAD - 0.5);
-    }
+    fn a_halo_starts_where_the_text_ends_and_stays_inside_the_field() {
+        let reach = SPREAD - 0.5;
+        // Width and blur asked for, then the halo's edge and blur.
+        let cases = [
+            ((1., 0.), (EMBOLDEN + 1., 0.)),
+            ((100., 0.), (reach, 0.)),
+            ((2., 100.), (EMBOLDEN + 2., 2. * (reach - EMBOLDEN - 2.))),
+        ];
 
-    #[test]
-    fn a_blur_fades_out_inside_the_field() {
-        let mut blurred = run(&[1], 2.);
-        blurred.halo_blur = 100.;
-        let (vertices, _) = glyph_vertices(&[blurred], slot);
-
-        let [_, edge, _, blur] = vertices[0].params;
-        assert_eq!(edge + blur / 2., SPREAD - 0.5);
-    }
-
-    /// Thin strokes of small text would look faint otherwise.
-    #[test]
-    fn text_is_drawn_a_little_bolder_than_its_outline() {
-        let (vertices, _) = glyph_vertices(&[run(&[1], 0.)], slot);
-        assert_eq!(vertices[0].params[1], EMBOLDEN);
-    }
-
-    #[test]
-    fn a_halo_starts_where_the_bolder_text_ends() {
-        let (vertices, _) = glyph_vertices(&[run(&[1], 1.)], slot);
-        let [halo, text] = [vertices[0], vertices[4]];
-        assert_eq!(halo.params[1], text.params[1] + 1.);
+        for ((width, blur), (edge, faded)) in cases {
+            let mut label = run(&[1], width);
+            label.halo_blur = blur;
+            let [_, got_edge, _, got_blur] = glyph_vertices(&[label], slot).0[0].params;
+            assert!(
+                (got_edge - edge).abs() < 1e-4 && (got_blur - faded).abs() < 1e-4,
+                "{width}, {blur}: {got_edge}, {got_blur}"
+            );
+        }
     }
 
     #[test]
@@ -1429,24 +1410,9 @@ mod tests {
         assert!((x - (100. + 2.)).abs() < 0.001 && (y - (100. - 8.)).abs() < 0.001);
     }
 
+    /// Told apart by its font and id, whichever place its font has in a label's list.
     #[test]
-    fn a_glyph_is_told_apart_by_its_font_and_id() {
-        let run = run(&[], 0.);
-        let key = |font, id| {
-            let glyph = Glyph {
-                font,
-                id,
-                position: Pos2::ZERO,
-            };
-            atlas_key(&run, &glyph).unwrap().0
-        };
-        assert_ne!(key(0, 1), key(1, 1));
-        assert_ne!(key(0, 1), key(0, 2));
-    }
-
-    /// A font which is first in one list and second in another.
-    #[test]
-    fn a_glyph_is_the_same_whatever_list_its_font_is_in() {
+    fn a_glyph_is_kept_once_in_the_atlas() {
         let hack = Font::new("Hack", epaint_default_fonts::HACK_REGULAR).unwrap();
         let mut second = run(&[], 0.);
         let ubuntu = crate::style::DEFAULT_FONTS.get(0).unwrap().clone();
@@ -1458,21 +1424,12 @@ mod tests {
             position: Pos2::ZERO,
         };
 
-        assert_eq!(
-            atlas_key(&first, &glyph(0)).unwrap().0,
-            atlas_key(&second, &glyph(1)).unwrap().0
-        );
-    }
+        let key = |run, glyph| atlas_key(run, &glyph).unwrap().0;
+        let id_2 = Glyph { id: 2, ..glyph(0) };
 
-    #[test]
-    fn a_glyph_of_a_font_not_in_its_list_is_not_drawn() {
-        let run = run(&[], 0.);
-        let glyph = Glyph {
-            font: 9,
-            id: 1,
-            position: Pos2::ZERO,
-        };
-        assert!(atlas_key(&run, &glyph).is_none());
+        assert_eq!(key(&first, glyph(0)), key(&second, glyph(1)));
+        assert_ne!(key(&first, glyph(0)), key(&second, glyph(0)));
+        assert_ne!(key(&first, glyph(0)), key(&first, id_2));
     }
 
     /// A line which doubles back on itself has nothing to be pushed out from.

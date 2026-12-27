@@ -595,15 +595,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_style_draws_in_eguis_fonts_unless_told_otherwise() {
+    fn a_style_draws_in_the_default_fonts_unless_told_otherwise() {
+        let default: Vec<Font> = DEFAULT_FONTS.iter().cloned().collect();
         let parsed: Style = serde_json::from_value(json!({ "layers": [] })).unwrap();
-        for style in [
-            parsed,
-            Style::default(),
-            waymark::Waymark::new(waymark::Palette::light()).build(),
-        ] {
-            let names: Vec<&str> = style.fonts.iter().map(Font::name).collect();
-            assert_eq!(names, ["Ubuntu Light", "Noto Emoji", "Emoji Icon Font"]);
+        assert_eq!(parsed.fonts, default);
+        assert_eq!(Style::default().fonts, default);
+    }
+
+    #[test]
+    fn a_layer_draws_in_the_fonts_it_names_or_else_in_all_of_the_styles() {
+        let font = |name| Font::new(name, epaint_default_fonts::HACK_REGULAR).unwrap();
+        let style = Style {
+            fonts: vec![font("Hack"), font("Wide Hack")],
+            ..Default::default()
+        };
+        let all = ["Hack", "Wide Hack"].as_slice();
+        let cases = [
+            (None, all),
+            (Some(json!(["Wide Hack"])), &["Wide Hack"]),
+            // Names the style has no font of are skipped.
+            (Some(json!(["Noto Sans", "Hack"])), &["Hack"]),
+            (Some(json!(["Noto Sans"])), all),
+            // Expressions are not supported.
+            (Some(json!(["literal", ["Hack"]])), all),
+        ];
+
+        for (text_font, expected) in cases {
+            let layout = Layout {
+                text_font: text_font.clone(),
+                ..Default::default()
+            };
+            let fonts = style.fonts_of(&layout);
+            let names: Vec<&str> = fonts.iter().map(Font::name).collect();
+            assert_eq!(names, expected, "{text_font:?}");
         }
     }
 

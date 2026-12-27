@@ -224,36 +224,29 @@ mod tests {
         let mut atlas = Atlas::default();
         let mut written = 0;
 
-        let first = slots(&mut atlas, &[7, 7], 0, field(30), |_, _| written += 1);
+        let first = slots(&mut atlas, &[7, 7, 0], 0, field(30), |_, _| written += 1);
         let again = slots(&mut atlas, &[7], 1, field(30), |_, _| written += 1);
 
         assert_eq!(written, 1);
         assert_eq!(first[0], first[1]);
         assert_eq!(first[0], again[0]);
+        // Glyph 0 has nothing to draw.
+        assert_eq!(first[2], None);
     }
 
-    #[test]
-    fn a_glyph_with_nothing_to_draw_has_no_slot() {
-        let mut atlas = Atlas::default();
-        assert_eq!(slots(&mut atlas, &[0], 0, field(30), |_, _| ()), vec![None]);
-    }
-
-    /// How many fields `size` pixels wide and high fit in the atlas.
-    fn room_for(size: u32) -> u32 {
-        (ATLAS_SIZE / (size + GAP)).pow(2)
+    /// Puts fields of 100 by 100 into the atlas in `frame` until one does not fit, and gives that
+    /// one.
+    fn fill(atlas: &mut Atlas, frame: u64) -> u64 {
+        (1..)
+            .find(|&glyph| slots(atlas, &[glyph], frame, field(100), |_, _| ())[0].is_none())
+            .unwrap()
     }
 
     #[test]
     fn a_full_atlas_is_emptied_in_the_next_frame() {
         let mut atlas = Atlas::default();
-        let all: Vec<u64> = (1..=room_for(100) as u64).collect();
-        assert!(
-            slots(&mut atlas, &all, 0, field(100), |_, _| ())
-                .iter()
-                .all(Option::is_some)
-        );
+        let more = fill(&mut atlas, 0);
 
-        let more = room_for(100) as u64 + 1;
         let slots = slots(&mut atlas, &[more], 1, field(100), |_, _| ());
 
         assert_eq!(slots[0].unwrap().position, [0, 0]);
@@ -265,13 +258,26 @@ mod tests {
     #[test]
     fn a_full_atlas_is_not_emptied_in_the_frame_it_is_used() {
         let mut atlas = Atlas::default();
-        let all: Vec<u64> = (1..=room_for(100) as u64).collect();
-        let before = slots(&mut atlas, &all, 0, field(100), |_, _| ());
+        let more = fill(&mut atlas, 0);
+        let first = atlas.slot(1);
 
-        let more = room_for(100) as u64 + 1;
         assert_eq!(
             slots(&mut atlas, &[1, more], 0, field(100), |_, _| ()),
-            vec![before[0], None]
+            vec![first, None]
         );
+    }
+
+    /// Such as by labels whose glyphs are all in the atlas already.
+    #[test]
+    fn a_full_atlas_is_not_emptied_in_a_frame_drawn_from_without_putting_anything_in() {
+        let mut atlas = Atlas::default();
+        let more = fill(&mut atlas, 0);
+        atlas.used_in(1);
+
+        assert_eq!(
+            slots(&mut atlas, &[more], 1, field(100), |_, _| ()),
+            vec![None]
+        );
+        assert_eq!(atlas.generation, 0);
     }
 }

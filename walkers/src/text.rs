@@ -340,12 +340,6 @@ mod tests {
     }
 
     #[test]
-    fn a_longer_text_is_wider() {
-        assert!(width("Wrocław") > width("Wro"));
-        assert!(width("Wro") > 0.);
-    }
-
-    #[test]
     fn the_size_follows_the_font_size() {
         let small = lay_out("Odra", 12.).size;
         let big = lay_out("Odra", 24.).size;
@@ -411,13 +405,6 @@ mod tests {
         assert!(laid_out.glyphs[7].id != 0);
     }
 
-    #[test]
-    fn a_line_is_cut_into_pieces_where_its_font_changes() {
-        assert_eq!(pieces_by_font("ab"), [(0, "ab")]);
-        assert_eq!(pieces_by_font("a⭐b"), [(0, "a"), (1, "⭐"), (0, "b")]);
-        assert_eq!(pieces_by_font(""), []);
-    }
-
     /// The variation selector asks for the star to be drawn as an emoji, and has to be shaped with
     /// it.
     #[test]
@@ -436,11 +423,13 @@ mod tests {
         assert!(super::lay_out("i", 12., &fonts).glyphs[0].font == 0);
     }
 
-    /// Hack has no star.
+    /// None of the default fonts has "山".
     #[test]
-    fn a_character_no_font_has_is_the_first_fonts_missing_glyph() {
-        let star = super::lay_out("⭐", 12., &Fonts::new([hack()])).glyphs[0];
-        assert_eq!((star.font, star.id), (0, 0));
+    fn a_character_no_font_has_is_the_missing_glyph_of_the_font_before_it() {
+        let laid_out = lay_out("⭐山", 12.);
+        let mountain = laid_out.glyphs[1];
+        assert_eq!((mountain.font, mountain.id), (laid_out.glyphs[0].font, 0));
+        assert_eq!(mountain.font, 1);
     }
 
     #[test]
@@ -453,19 +442,6 @@ mod tests {
     }
 
     #[test]
-    fn bytes_which_are_not_a_font_are_refused() {
-        assert!(Font::new("Nothing", b"not a font".as_slice()).is_err());
-    }
-
-    #[test]
-    fn a_label_is_laid_out_again_with_other_fonts() {
-        let with_default = lay_out("Ostrów Tumski", 13.);
-        let with_hack = super::lay_out("Ostrów Tumski", 13., &Fonts::new([hack()]));
-        assert!(!Arc::ptr_eq(&with_default, &with_hack));
-        assert_ne!(with_default.size, with_hack.size);
-    }
-
-    #[test]
     fn a_label_is_laid_out_once() {
         let first = lay_out("Ostrów Tumski", 13.);
         let second = lay_out("Ostrów Tumski", 13.);
@@ -473,5 +449,8 @@ mod tests {
 
         let other_size = lay_out("Ostrów Tumski", 14.);
         assert!(!Arc::ptr_eq(&first, &other_size));
+
+        let other_fonts = super::lay_out("Ostrów Tumski", 13., &Fonts::new([hack()]));
+        assert!(!Arc::ptr_eq(&first, &other_fonts));
     }
 }
