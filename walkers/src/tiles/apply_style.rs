@@ -18,6 +18,7 @@ use crate::{
     render::{self, Geometry},
     style::{Filter, Layout, Paint, SourceLayer, StyleLayer},
     symbol::Symbol,
+    text::Fonts,
 };
 #[cfg(feature = "vector")]
 use std::collections::HashMap;
@@ -236,9 +237,10 @@ fn apply(
                     None => &no_icons,
                 };
 
+                let fonts = style.fonts_of(layout);
                 for (geometry, context) in matching(features, source_layer, filter.as_ref()) {
                     symbols.extend(render::symbol::render(
-                        geometry, context, layout, paint, icons, *minzoom, index,
+                        geometry, context, layout, paint, icons, &fonts, *minzoom, index,
                     ));
                 }
             }
@@ -268,6 +270,7 @@ fn apply(
                     filter.as_ref(),
                     layout,
                     paint,
+                    &style.fonts_of(layout),
                     index,
                     &mut drawables,
                     &mut symbols,
@@ -306,11 +309,13 @@ fn apply(
 /// Contour `lines` which `filter` lets through, drawn and labelled as a contour layer at `index`
 /// says.
 #[cfg(feature = "vector")]
+#[allow(clippy::too_many_arguments)]
 fn draw_contours(
     lines: &[(Geometry<f32>, Context)],
     filter: Option<&Filter>,
     layout: &Layout,
     paint: &Option<Paint>,
+    fonts: &Fonts,
     index: usize,
     drawables: &mut Vec<Drawable>,
     symbols: &mut Vec<Symbol>,
@@ -340,6 +345,7 @@ fn draw_contours(
                 layout,
                 paint,
                 &HashMap::new(),
+                fonts,
                 None,
                 index,
             ));
@@ -424,7 +430,7 @@ fn warn_on_error(result: Result<(), render::Error>) {
 #[cfg(all(test, feature = "vector"))]
 mod tests {
     use super::*;
-    use crate::{DemEncoding, render::hillshade::tests::ramp};
+    use crate::{DemEncoding, render::hillshade::tests::ramp, text::Font};
 
     fn style(layers: serde_json::Value) -> Style {
         serde_json::from_value(serde_json::json!({ "layers": layers })).unwrap()
@@ -517,7 +523,7 @@ mod tests {
                     .iter()
                     .map(|drawable| match drawable {
                         Drawable::Lines(lines) => lines.len(),
-                        Drawable::Fill(_) => 0,
+                        Drawable::Fill(_) | Drawable::Text(_) => 0,
                     })
                     .sum();
                 Ok((lines, symbols.len()))
@@ -620,7 +626,11 @@ mod tests {
             }]
         }))
         .unwrap();
+        symbols_drawn_in(&style)
+    }
 
+    /// A point of the `mountain_peak` layer, put through the first layer of `style`.
+    fn symbols_drawn_in(style: &Style) -> Vec<Symbol> {
         let features = Decoded::Features(vec![DecodedLayer {
             name: "mountain_peak".into(),
             features: vec![(
@@ -629,7 +639,7 @@ mod tests {
             )],
         }]);
 
-        match apply(features, &style, 0..1, TILE, 12, 256) {
+        match apply(features, style, 0..1, TILE, 12, 256) {
             Ok(Styled::Vector { symbols, .. }) => symbols,
             _ => panic!("expected drawables"),
         }
@@ -730,5 +740,32 @@ mod tests {
     #[test]
     fn an_icon_the_style_does_not_have_is_not_drawn() {
         assert!(symbols_drawn(serde_json::json!({ "icon-image": "volcano" })).is_empty());
+    }
+
+    #[test]
+    fn a_label_is_drawn_in_the_fonts_its_layer_names() {
+        let mut style: Style = serde_json::from_value(serde_json::json!({
+            "layers": [{
+                "type": "symbol",
+                "source-layer": "mountain_peak",
+                "layout": { "text-field": "Śnieżka", "text-font": ["Hack"] }
+            }]
+        }))
+        .unwrap();
+        style
+            .fonts
+            .push(Font::new("Hack", epaint_default_fonts::HACK_REGULAR).unwrap());
+
+        let symbols = symbols_drawn_in(&style);
+        let [
+            Symbol {
+                text: Some(text), ..
+            },
+        ] = symbols.as_slice()
+        else {
+            panic!("expected a single label, got {symbols:?}");
+        };
+        let names: Vec<&str> = text.fonts.iter().map(Font::name).collect();
+        assert_eq!(names, ["Hack"]);
     }
 }

@@ -16,6 +16,15 @@ playground and can change or break at any time without an entry here.
   draws as before. `Detail::quiet()` leaves more out. Set with `Waymark::detail`.
 * The mouse wheel over something beside the map, such as a side panel, no longer zooms or pans
   the map.
+* Labels are drawn by Walkers, with smooth halos of any width.
+* New `Style::fonts`, egui's default fonts unless set. A layer picks them by name with
+  `text-font`.
+* `text-halo-blur` is read from the style.
+* Breaking: labels no longer use the fonts set with `egui::Context::set_fonts`. Add them to
+  `Style::fonts` instead.
+* Breaking: `place_symbols` no longer takes an `egui::Context`. `Placed::text` is a `GlyphRun`,
+  and `render_symbol` takes `Fonts`. A `Style` struct literal needs `fonts` or
+  `..Default::default()`.
 
 ## 0.68.0
 

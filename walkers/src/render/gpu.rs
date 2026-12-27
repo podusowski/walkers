@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Weak};
 
 use egui_wgpu::wgpu;
@@ -8,8 +8,11 @@ use egui_wgpu::wgpu::{
     ShaderModuleDescriptor, ShaderSource, ShaderStages, TextureFormat,
     util::{BufferInitDescriptor, DeviceExt as _},
 };
-use emath::{Pos2, Rect, TSTransform, Vec2};
+use emath::{Pos2, Rect, TSTransform, Vec2, vec2};
 
+use crate::render::atlas::{ATLAS_SIZE, Atlas, Slot};
+use crate::render::drawable::GlyphRun;
+use crate::text::{FIELD_EM, Font, Glyph, SPREAD};
 use crate::{Drawable, Line};
 
 /// What the shader needs to put a tile's vertices on the screen.
@@ -52,6 +55,215 @@ struct LineVertex {
     along: f32,
 
     dasharray: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+struct GlyphVertex {
+    /// In tile coordinates, which for labels are points on the screen.
+    position: [f32; 2],
+
+    /// Where in the label this is, before turning, in field pixels.
+    field: [f32; 2],
+
+    /// Of the text, or of its halo.
+    color: [u8; 4],
+
+    /// How many screen pixels one unit of the field's value is, where the edge is, in screen
+    /// pixels out from the glyph's outline, 1 for the text or 0 for its halo, and how far the
+    /// halo's edge fades out over, in screen pixels.
+    params: [f32; 4],
+
+    /// Up to three glyphs whose fields this quad reads: where each field is in the atlas, as its
+    /// corners in atlas pixels...
+    slots: [[f32; 4]; 3],
+
+    /// ...and what to add to `field` to get there.
+    shifts: [[f32; 2]; 3],
+}
+
+/// Where a slot's field is for the shader to read, and what to add to a point of the label to find
+/// it there. A field in no slot is never read.
+fn atlas_place(field: Option<&GlyphField>) -> ([f32; 4], [f32; 2]) {
+    match field {
+        Some(field) => {
+            let max = field.slot_position + field.size;
+            let shift = field.slot_position - field.origin;
+            (
+                [field.slot_position.x, field.slot_position.y, max.x, max.y],
+                [shift.x, shift.y],
+            )
+        }
+        None => ([1., 1., 0., 0.], [0., 0.]),
+    }
+}
+
+/// A glyph's field, placed in its label. In field pixels, which are the same size for all glyphs
+/// of a label.
+struct GlyphField {
+    /// Of the field's top-left corner, from the label's.
+    origin: Vec2,
+    size: Vec2,
+    slot_position: Vec2,
+    baseline: f32,
+}
+
+impl GlyphField {
+    /// Where the outline is across, without the spread around it.
+    fn outline_x(&self) -> (f32, f32) {
+        (self.origin.x + SPREAD, self.origin.x + self.size.x - SPREAD)
+    }
+}
+
+/// How far the text's edge is pushed out, in screen pixels. Thin strokes look faint otherwise.
+const EMBOLDEN: f32 = 0.2;
+
+/// Turn labels into quads: first those of every halo, then those of the text, so that no halo
+/// covers any text. `slot` says where a glyph is in the atlas.
+///
+/// Text is one quad per glyph. A halo reaches further, and the quads of neighbouring glyphs would
+/// overlap, so a see-through halo would be drawn twice there. So each line of a halo is cut into
+/// quads which do not overlap, each reading its own glyph's field and its neighbours'.
+fn glyph_vertices(
+    runs: &[GlyphRun],
+    slot: impl Fn(&GlyphRun, &Glyph) -> Option<Slot>,
+) -> (Vec<GlyphVertex>, Vec<u32>) {
+    let mut vertices = Vec::new();
+    let mut indices = Vec::new();
+
+    // Each run's glyphs, in field pixels, which are the same size for all glyphs of a run.
+    let fields: Vec<Vec<GlyphField>> = runs
+        .iter()
+        .map(|run| {
+            let scale = run.font_size / FIELD_EM;
+            run.glyphs
+                .iter()
+                .filter_map(|glyph| {
+                    let slot = slot(run, glyph)?;
+                    Some(GlyphField {
+                        origin: glyph.position.to_vec2() / scale + slot.offset,
+                        size: vec2(slot.size[0] as f32, slot.size[1] as f32),
+                        slot_position: vec2(slot.position[0] as f32, slot.position[1] as f32),
+                        baseline: glyph.position.y,
+                    })
+                })
+                .collect()
+        })
+        .collect();
+
+    for text in [false, true] {
+        for (run, fields) in runs.iter().zip(&fields) {
+            let has_halo = run.halo_width > 0. && run.halo_color.a() > 0;
+            if !text && !has_halo {
+                continue;
+            }
+
+            // Field pixels to screen pixels.
+            let scale = run.font_size / FIELD_EM;
+
+            // The field goes no further than its spread, and an edge reaching past it would be
+            // cut off square at the quad's edge. The half pixel is where the edge fades.
+            let reach = SPREAD * scale - 0.5;
+            let embolden = EMBOLDEN.min(reach);
+            let halo_width = run.halo_width.min(reach - embolden);
+            // A blur fades out as far past the halo's edge as inside it.
+            let halo_blur = run
+                .halo_blur
+                .clamp(0., 2. * (reach - embolden - halo_width));
+            let (color, params) = if text {
+                (run.color, [2. * SPREAD * scale, embolden, 1., 0.])
+            } else {
+                let edge = embolden + halo_width;
+                (run.halo_color, [2. * SPREAD * scale, edge, 0., halo_blur])
+            };
+
+            let (sin, cos) = run.angle.sin_cos();
+            let turn = |point: Vec2| {
+                run.origin + vec2(point.x * cos - point.y * sin, point.x * sin + point.y * cos)
+            };
+
+            // A rectangle of the label, in field pixels, reading `fields`.
+            let mut quad = |min: Vec2, max: Vec2, fields: [Option<&GlyphField>; 3]| {
+                let places = fields.map(atlas_place);
+                let first = vertices.len() as u32;
+                for corner in [min, vec2(max.x, min.y), max, vec2(min.x, max.y)] {
+                    let position = turn(corner * scale);
+                    vertices.push(GlyphVertex {
+                        position: [position.x, position.y],
+                        field: [corner.x, corner.y],
+                        color: color.to_array(),
+                        params,
+                        slots: places.map(|(slot, _)| slot),
+                        shifts: places.map(|(_, shift)| shift),
+                    });
+                }
+                indices.extend([first, first + 1, first + 2, first, first + 2, first + 3]);
+            };
+
+            if text {
+                for field in fields {
+                    quad(
+                        field.origin,
+                        field.origin + field.size,
+                        [Some(field), None, None],
+                    );
+                }
+                continue;
+            }
+
+            for line in fields.chunk_by(|a, b| (a.baseline - b.baseline).abs() < run.font_size / 2.)
+            {
+                let top = line
+                    .iter()
+                    .map(|field| field.origin.y)
+                    .fold(f32::MAX, f32::min);
+                let bottom = line
+                    .iter()
+                    .map(|field| field.origin.y + field.size.y)
+                    .fold(f32::MIN, f32::max);
+
+                // Left to right, as each glyph's neighbours are those on either side of it.
+                let mut line: Vec<&GlyphField> = line.iter().collect();
+                line.sort_by(|a, b| {
+                    let centre = |field: &GlyphField| field.outline_x().0 + field.outline_x().1;
+                    centre(a).total_cmp(&centre(b))
+                });
+
+                // Halfway between one glyph's outline and the next one's.
+                let between =
+                    |a: &GlyphField, b: &GlyphField| (a.outline_x().1 + b.outline_x().0) / 2.;
+
+                for (index, field) in line.iter().enumerate() {
+                    let before = index.checked_sub(1).map(|before| line[before]);
+                    let after = line.get(index + 1).copied();
+
+                    let mut left = field.origin.x;
+                    let mut right = field.origin.x + field.size.x;
+                    if let Some(before) = before {
+                        left = left.max(between(before, field));
+                    }
+                    if let Some(after) = after {
+                        right = right.min(between(field, after));
+                    }
+                    if left < right {
+                        quad(
+                            vec2(left, top),
+                            vec2(right, bottom),
+                            [Some(field), before, after],
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    (vertices, indices)
+}
+
+/// Which glyph it is in the atlas: its font and its id in that font.
+fn atlas_key<'a>(run: &'a GlyphRun, glyph: &Glyph) -> Option<(u64, &'a Font)> {
+    let font = run.fonts.get(glyph.font.into())?;
+    Some((font.id() << 32 | u64::from(glyph.id), font))
 }
 
 /// How far past its real edge a line is drawn, so that the edge can be faded rather than
@@ -319,6 +531,10 @@ impl<T> Uploads<T> {
         &entry.uploaded
     }
 
+    fn forget(&mut self, drawables: &Arc<Vec<Drawable>>, index: usize) {
+        self.entries.remove(&key_of(drawables, index));
+    }
+
     fn get(&self, drawables: &Arc<Vec<Drawable>>, index: usize) -> Option<&T> {
         self.entries
             .get(&key_of(drawables, index))
@@ -335,6 +551,7 @@ fn key_of(drawables: &Arc<Vec<Drawable>>, index: usize) -> (usize, usize) {
 enum Kind {
     Fill,
     Lines,
+    Glyphs,
 }
 
 /// One drawable's buffers, kept between frames.
@@ -343,13 +560,121 @@ struct Uploaded {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     indices_count: u32,
+
+    /// For glyphs, the [`Atlas::generation`] their slots are from.
+    atlas_generation: Option<u64>,
+}
+
+/// The texture glyphs' distance fields are kept in, and what is in it.
+struct GlyphAtlas {
+    atlas: Atlas,
+    texture: wgpu::Texture,
+    bind_group: BindGroup,
+}
+
+impl GlyphAtlas {
+    fn new(device: &Device, layout: &BindGroupLayout) -> Self {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("walkers glyphs"),
+            size: wgpu::Extent3d {
+                width: ATLAS_SIZE,
+                height: ATLAS_SIZE,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: TextureFormat::R8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&Default::default());
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("walkers glyphs"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let bind_group = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("walkers glyphs"),
+            layout,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+            ],
+        });
+
+        Self {
+            atlas: Atlas::default(),
+            texture,
+            bind_group,
+        }
+    }
+
+    /// The labels' vertices and indices, with their glyphs put into the atlas first.
+    fn vertices(
+        &mut self,
+        queue: &wgpu::Queue,
+        runs: &[GlyphRun],
+        frame: u64,
+    ) -> (Vec<GlyphVertex>, Vec<u32>) {
+        let fonts: BTreeMap<u64, &Font> = runs
+            .iter()
+            .flat_map(|run| run.glyphs.iter().filter_map(|glyph| atlas_key(run, glyph)))
+            .collect();
+        let keys: Vec<u64> = fonts.keys().copied().collect();
+
+        let field = |key: u64| {
+            let font = fonts.get(&key)?;
+            crate::text::distance_field(font, key as u32)
+        };
+        let texture = &self.texture;
+        self.atlas.insert(&keys, frame, field, |field, slot| {
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d {
+                        x: slot.position[0],
+                        y: slot.position[1],
+                        z: 0,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &field.pixels,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(field.width),
+                    rows_per_image: Some(field.height),
+                },
+                wgpu::Extent3d {
+                    width: field.width,
+                    height: field.height,
+                    depth_or_array_layers: 1,
+                },
+            );
+        });
+
+        glyph_vertices(runs, |run, glyph| {
+            let (key, _) = atlas_key(run, glyph)?;
+            self.atlas.slot(key)
+        })
+    }
 }
 
 pub(crate) struct Renderer {
     fills: RenderPipeline,
     lines: RenderPipeline,
+    glyphs: RenderPipeline,
     bind_group_layout: BindGroupLayout,
     uploads: Uploads<Uploaded>,
+    atlas: GlyphAtlas,
 }
 
 impl Renderer {
@@ -373,9 +698,37 @@ impl Renderer {
             }],
         });
 
+        let atlas_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("walkers glyphs"),
+            entries: &[
+                BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("walkers"),
             bind_group_layouts: &[Some(&bind_group_layout)],
+            immediate_size: 0,
+        });
+
+        let glyph_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("walkers glyphs"),
+            bind_group_layouts: &[Some(&bind_group_layout), Some(&atlas_layout)],
             immediate_size: 0,
         });
 
@@ -385,13 +738,14 @@ impl Renderer {
             "gamma_framebuffer"
         };
 
-        let pipeline = |vertex_entry: &str,
+        let pipeline = |layout: &wgpu::PipelineLayout,
+                        vertex_entry: &str,
                         fragment_entry: &str,
                         attributes: &[wgpu::VertexAttribute],
                         stride: u64| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("walkers"),
-                layout: Some(&layout),
+                layout: Some(layout),
                 vertex: wgpu::VertexState {
                     module: &shader,
                     entry_point: Some(vertex_entry),
@@ -433,6 +787,7 @@ impl Renderer {
         };
 
         let fills = pipeline(
+            &layout,
             "vs_fill",
             &format!("fs_fill_{fragment_suffix}"),
             &[
@@ -451,6 +806,7 @@ impl Renderer {
         );
 
         let lines = pipeline(
+            &layout,
             "vs_line",
             &format!("fs_line_{fragment_suffix}"),
             &[
@@ -488,11 +844,32 @@ impl Renderer {
             std::mem::size_of::<LineVertex>() as u64,
         );
 
+        let glyphs = pipeline(
+            &glyph_layout,
+            "vs_glyph",
+            &format!("fs_glyph_{fragment_suffix}"),
+            &wgpu::vertex_attr_array![
+                0 => Float32x2,
+                1 => Float32x2,
+                2 => Unorm8x4,
+                3 => Float32x4,
+                4 => Float32x4,
+                5 => Float32x4,
+                6 => Float32x4,
+                7 => Float32x2,
+                8 => Float32x2,
+                9 => Float32x2,
+            ],
+            std::mem::size_of::<GlyphVertex>() as u64,
+        );
+
         Self {
             fills,
             lines,
+            glyphs,
             bind_group_layout,
             uploads: Uploads::new(),
+            atlas: GlyphAtlas::new(device, &atlas_layout),
         }
     }
 
@@ -501,6 +878,7 @@ impl Renderer {
     pub(crate) fn upload(
         &mut self,
         device: &Device,
+        queue: &wgpu::Queue,
         drawables: &Arc<Vec<Drawable>>,
         index: usize,
         frame: u64,
@@ -510,6 +888,21 @@ impl Renderer {
         };
 
         self.uploads.begin_frame(frame);
+
+        // Glyphs uploaded before the atlas was emptied point at what is no longer there.
+        if let Some(generation) = self
+            .uploads
+            .get(drawables, index)
+            .and_then(|uploaded| uploaded.atlas_generation)
+        {
+            if generation == self.atlas.atlas.generation {
+                self.atlas.atlas.used_in(frame);
+            } else {
+                self.uploads.forget(drawables, index);
+            }
+        }
+
+        let atlas = &mut self.atlas;
         self.uploads.wanted(drawables, index, || {
             let buffer = |contents: &[u8], usage| {
                 device.create_buffer_init(&BufferInitDescriptor {
@@ -547,6 +940,16 @@ impl Renderer {
                         indices.len() as u32,
                     )
                 }
+                Drawable::Text(runs) => {
+                    let (vertices, indices) = atlas.vertices(queue, runs, frame);
+
+                    (
+                        Kind::Glyphs,
+                        buffer(bytemuck::cast_slice(&vertices), BufferUsages::VERTEX),
+                        buffer(bytemuck::cast_slice(&indices), BufferUsages::INDEX),
+                        indices.len() as u32,
+                    )
+                }
             };
 
             Uploaded {
@@ -554,6 +957,7 @@ impl Renderer {
                 vertices,
                 indices,
                 indices_count,
+                atlas_generation: (kind == Kind::Glyphs).then_some(atlas.atlas.generation),
             }
         });
     }
@@ -603,11 +1007,20 @@ impl Renderer {
             return;
         };
 
+        // Like a label of spaces only. An empty buffer cannot be bound.
+        if uploaded.indices_count == 0 {
+            return;
+        }
+
         render_pass.set_pipeline(match uploaded.kind {
             Kind::Fill => &self.fills,
             Kind::Lines => &self.lines,
+            Kind::Glyphs => &self.glyphs,
         });
         render_pass.set_bind_group(0, placement, &[]);
+        if uploaded.kind == Kind::Glyphs {
+            render_pass.set_bind_group(1, &self.atlas.bind_group, &[]);
+        }
         render_pass.set_vertex_buffer(0, uploaded.vertices.slice(..));
         render_pass.set_index_buffer(uploaded.indices.slice(..), wgpu::IndexFormat::Uint32);
         render_pass.draw_indexed(0..uploaded.indices_count, 0, 0..1);
@@ -618,6 +1031,7 @@ impl Renderer {
 mod tests {
     use super::*;
     use crate::render::drawable::Line;
+    use crate::text::Fonts;
     use ecolor::Color32;
     use emath::pos2;
 
@@ -820,6 +1234,202 @@ mod tests {
         for point in [pos2(-1.3, -0.4), pos2(-0.4, -1.3)] {
             assert_eq!(layers_at(&vertices, &indices, point), 1, "{point:?}");
         }
+    }
+
+    /// Glyphs 20 pixels apart, at the size their fields are drawn at, so that a field pixel is
+    /// a screen pixel.
+    fn run(glyphs: &[u32], halo_width: f32) -> GlyphRun {
+        GlyphRun {
+            glyphs: glyphs
+                .iter()
+                .enumerate()
+                .map(|(i, &id)| Glyph {
+                    font: 0,
+                    id,
+                    position: pos2(i as f32 * 20., 20.),
+                })
+                .collect(),
+            fonts: crate::style::DEFAULT_FONTS.clone(),
+            origin: pos2(100., 100.),
+            angle: 0.,
+            size: emath::vec2(20. * glyphs.len() as f32, 24.),
+            font_size: FIELD_EM,
+            color: Color32::BLACK,
+            halo_color: Color32::WHITE,
+            halo_width,
+            halo_blur: 0.,
+        }
+    }
+
+    /// A field of 30 by 30, whose outline is 14 wide, from where the glyph starts to 14 pixels to
+    /// its right, and 14 high, standing on the baseline. Glyph 0 has nothing to draw.
+    fn slot(_: &GlyphRun, glyph: &Glyph) -> Option<Slot> {
+        (glyph.id != 0).then_some(Slot {
+            position: [glyph.id * 40, 0],
+            size: [30, 30],
+            offset: emath::vec2(-SPREAD, -14. - SPREAD),
+        })
+    }
+
+    fn is_text(vertex: &GlyphVertex) -> bool {
+        vertex.params[2] > 0.5
+    }
+
+    /// Where each quad is across the label, in field pixels.
+    fn spans(vertices: &[GlyphVertex]) -> Vec<(f32, f32)> {
+        vertices
+            .chunks(4)
+            .map(|quad| (quad[0].field[0], quad[2].field[0]))
+            .collect()
+    }
+
+    /// A halo drawn after a neighbouring label's text would cover it.
+    #[test]
+    fn every_halo_goes_before_any_text() {
+        let (vertices, indices) = glyph_vertices(&[run(&[1, 2], 1.), run(&[3], 1.)], slot);
+
+        assert_eq!(vertices.len(), 2 * 3 * 4);
+        assert_eq!(indices.len(), 2 * 3 * 6);
+        let first_text = vertices.iter().position(is_text).unwrap();
+        assert_eq!(first_text, 3 * 4);
+        assert!(vertices[first_text..].iter().all(is_text));
+    }
+
+    #[test]
+    fn a_label_without_a_halo_is_only_its_text() {
+        // Glyph 0 has nothing to draw, so no quad.
+        let (vertices, _) = glyph_vertices(&[run(&[1, 0, 2], 0.)], slot);
+        assert_eq!(vertices.len(), 2 * 4);
+        assert!(vertices.iter().all(is_text));
+    }
+
+    #[test]
+    fn a_text_quad_covers_its_glyphs_field() {
+        let (vertices, _) = glyph_vertices(&[run(&[1], 0.)], slot);
+        let [top_left, _, bottom_right, _] = [0, 1, 2, 3].map(|i| vertices[i]);
+
+        // At the size the field was drawn at, one field pixel is one screen pixel.
+        assert_eq!(
+            top_left.position,
+            [100. - SPREAD, 100. + 20. - 14. - SPREAD]
+        );
+        assert_eq!(bottom_right.position[0] - top_left.position[0], 30.);
+
+        // Its corners read the slot's corners.
+        let read = |vertex: GlyphVertex| {
+            [
+                vertex.field[0] + vertex.shifts[0][0],
+                vertex.field[1] + vertex.shifts[0][1],
+            ]
+        };
+        assert_eq!(read(top_left), [40., 0.]);
+        assert_eq!(read(bottom_right), [70., 30.]);
+        assert_eq!(top_left.slots[0], [40., 0., 70., 30.]);
+
+        // Nothing else.
+        assert!(top_left.slots[1][0] > top_left.slots[1][2]);
+        assert!(top_left.slots[2][0] > top_left.slots[2][2]);
+    }
+
+    /// Where two halo quads overlapped, a see-through halo would be drawn twice.
+    #[test]
+    fn halo_quads_meet_without_overlapping() {
+        let (vertices, _) = glyph_vertices(&[run(&[1, 2, 3], 1.)], slot);
+        let halos: Vec<GlyphVertex> = vertices.into_iter().filter(|v| !is_text(v)).collect();
+
+        // Each glyph's outline is 14 wide, with 6 between them, so they meet halfway, 3 pixels past
+        // each outline. The first and last reach as far as their fields do.
+        assert_eq!(
+            spans(&halos),
+            [(-SPREAD, 17.), (17., 37.), (37., 54. + SPREAD)]
+        );
+
+        // The middle one reads its own glyph's field, and those on either side.
+        assert_eq!(halos[4].slots.map(|slot| slot[0]), [80., 40., 120.]);
+    }
+
+    /// The halo of a tall letter next to a short one reaches above the short one's field.
+    #[test]
+    fn a_halo_quad_is_as_tall_as_its_line() {
+        let tall = |run: &GlyphRun, glyph: &Glyph| {
+            slot(run, glyph).map(|slot| Slot {
+                size: [30, 30 + 10 * glyph.id],
+                offset: emath::vec2(-SPREAD, -14. - SPREAD - 10. * glyph.id as f32),
+                ..slot
+            })
+        };
+        let (vertices, _) = glyph_vertices(&[run(&[1, 2], 1.)], tall);
+
+        for quad in vertices.chunks(4).filter(|quad| !is_text(&quad[0])) {
+            assert_eq!(quad[0].field[1], 20. - 14. - SPREAD - 20.);
+            assert_eq!(quad[2].field[1], 20. + SPREAD);
+        }
+    }
+
+    /// Glyphs of the next line are not neighbours, however close across.
+    #[test]
+    fn each_line_of_a_halo_is_cut_on_its_own() {
+        let mut two_lines = run(&[1, 2], 1.);
+        two_lines.glyphs[1].position = pos2(0., 50.);
+        let (vertices, _) = glyph_vertices(&[two_lines], slot);
+
+        let halos: Vec<GlyphVertex> = vertices.into_iter().filter(|v| !is_text(v)).collect();
+        assert_eq!(spans(&halos), [(-SPREAD, 14. + SPREAD); 2]);
+    }
+
+    /// Past the field's spread, a halo would be cut off square at the edge of its quad.
+    #[test]
+    fn a_halo_starts_where_the_text_ends_and_stays_inside_the_field() {
+        let reach = SPREAD - 0.5;
+        // Width and blur asked for, then the halo's edge and blur.
+        let cases = [
+            ((1., 0.), (EMBOLDEN + 1., 0.)),
+            ((100., 0.), (reach, 0.)),
+            ((2., 100.), (EMBOLDEN + 2., 2. * (reach - EMBOLDEN - 2.))),
+        ];
+
+        for ((width, blur), (edge, faded)) in cases {
+            let mut label = run(&[1], width);
+            label.halo_blur = blur;
+            let [_, got_edge, _, got_blur] = glyph_vertices(&[label], slot).0[0].params;
+            assert!(
+                (got_edge - edge).abs() < 1e-4 && (got_blur - faded).abs() < 1e-4,
+                "{width}, {blur}: {got_edge}, {got_blur}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_turned_label_turns_its_glyphs_around_its_origin() {
+        let mut turned = run(&[1], 0.);
+        turned.angle = std::f32::consts::FRAC_PI_2;
+        let (vertices, _) = glyph_vertices(&[turned], slot);
+
+        // (-8, -2) from the origin, turned a quarter clockwise on a screen whose y goes down.
+        let [x, y] = vertices[0].position;
+        assert!((x - (100. + 2.)).abs() < 0.001 && (y - (100. - 8.)).abs() < 0.001);
+    }
+
+    /// Told apart by its font and id, whichever place its font has in a label's list.
+    #[test]
+    fn a_glyph_is_kept_once_in_the_atlas() {
+        let hack = Font::new("Hack", epaint_default_fonts::HACK_REGULAR).unwrap();
+        let mut second = run(&[], 0.);
+        let ubuntu = crate::style::DEFAULT_FONTS.get(0).unwrap().clone();
+        second.fonts = Fonts::new([hack, ubuntu]);
+        let first = run(&[], 0.);
+        let glyph = |font| Glyph {
+            font,
+            id: 1,
+            position: Pos2::ZERO,
+        };
+
+        let key = |run, glyph| atlas_key(run, &glyph).unwrap().0;
+        let id_2 = Glyph { id: 2, ..glyph(0) };
+
+        assert_eq!(key(&first, glyph(0)), key(&second, glyph(1)));
+        assert_ne!(key(&first, glyph(0)), key(&second, glyph(0)));
+        assert_ne!(key(&first, glyph(0)), key(&first, id_2));
     }
 
     /// A line which doubles back on itself has nothing to be pushed out from.

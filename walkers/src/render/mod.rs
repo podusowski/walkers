@@ -1,5 +1,6 @@
 //! Working out what a [`crate::Style`] says to draw, and drawing it.
 
+pub(crate) mod atlas;
 pub mod drawable;
 pub mod fill;
 pub(crate) mod hillshade;
@@ -53,6 +54,7 @@ pub(crate) fn merge_runs(drawables: Vec<Drawable>) -> Vec<Drawable> {
         match (merged.last_mut(), drawable) {
             (Some(Drawable::Fill(run)), Drawable::Fill(mesh)) => run.append(&mesh),
             (Some(Drawable::Lines(run)), Drawable::Lines(lines)) => run.extend(lines),
+            (Some(Drawable::Text(run)), Drawable::Text(labels)) => run.extend(labels),
             (_, drawable) => merged.push(drawable),
         }
     }
@@ -95,7 +97,7 @@ mod tests {
     fn vertices_of(drawable: &Drawable) -> usize {
         match drawable {
             Drawable::Fill(mesh) => mesh.vertices.len(),
-            Drawable::Lines(_) => 0,
+            Drawable::Lines(_) | Drawable::Text(_) => 0,
         }
     }
 

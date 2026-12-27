@@ -132,7 +132,7 @@ mod tests {
             .into_iter()
             .flat_map(|drawable| match drawable {
                 Drawable::Lines(lines) => lines,
-                Drawable::Fill(_) => panic!("a line layer filled something"),
+                Drawable::Fill(_) | Drawable::Text(_) => panic!("a line layer drew {drawable:?}"),
             })
             .collect()
     }

@@ -205,7 +205,7 @@ impl Palette {
             urban_green: "#000c00".into(),
             pier: "#0a0a0a".into(),
             tunnel_casing: "#101010".into(),
-            casing: "#141414".into(),
+            casing: "#000000".into(),
             landuse_dark: "#191919".into(),
             bridge: "#1f1f1f".into(),
             structure: "#292929".into(),
@@ -435,7 +435,7 @@ const MOTORWAY_FACTOR: f64 = 2.5;
 const RAIL_FACTOR: f64 = 0.5;
 const TRAM_FACTOR: f64 = 0.3;
 
-const HALO_WIDTH: f64 = 1.0;
+const HALO_WIDTH: f64 = 2.0;
 
 const MINOR_CONTOUR_WIDTH: f64 = 0.6;
 const MAJOR_CONTOUR_WIDTH: f64 = 1.2;
@@ -1546,7 +1546,11 @@ fn build(
         ),
     ]);
 
-    Style { layers, icons }
+    Style {
+        layers,
+        icons,
+        ..Default::default()
+    }
 }
 
 /// Shapes drawn in a badge's ink, lines drawn in it with their width, and holes then cut out of

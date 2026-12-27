@@ -30,11 +30,18 @@ impl Canvas {
         #[cfg(feature = "vector")]
         {
             let symbols = crate::symbol::in_placement_order(self.symbols);
-            for placed in crate::symbol::place_symbols(symbols, painter.ctx()) {
+            let mut texts = Vec::new();
+            for placed in crate::symbol::place_symbols(symbols) {
                 if let Some(icon) = placed.icon {
                     shapes.extend(wgpu::Run::callbacks(icon, screen, frame));
                 }
-                shapes.extend(placed.text);
+                texts.extend(placed.text);
+            }
+
+            // All in one go, over every icon, as each label's halo is drawn under every text.
+            if !texts.is_empty() {
+                let texts = crate::Drawables::new(vec![crate::Drawable::Text(texts)]);
+                shapes.extend(wgpu::Run::callbacks(texts, screen, frame));
             }
         }
 
@@ -181,7 +188,7 @@ pub mod wgpu {
         fn prepare(
             &self,
             device: &wgpu::Device,
-            _queue: &wgpu::Queue,
+            queue: &wgpu::Queue,
             _screen_descriptor: &ScreenDescriptor,
             _egui_encoder: &mut wgpu::CommandEncoder,
             resources: &mut egui_wgpu::CallbackResources,
@@ -192,7 +199,7 @@ pub mod wgpu {
                 return Vec::new();
             };
 
-            renderer.upload(device, &self.drawables, self.index, self.frame);
+            renderer.upload(device, queue, &self.drawables, self.index, self.frame);
 
             if let Ok(mut placement) = self.placement.lock() {
                 *placement = Some(renderer.placement(

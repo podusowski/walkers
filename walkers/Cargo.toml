@@ -18,9 +18,13 @@ egui.workspace = true
 egui-wgpu = { workspace = true, optional = true }
 emath.workspace = true
 egui_extras.workspace = true
+epaint_default_fonts = { workspace = true, optional = true, features = [
+  "monochrome_emoji_fonts",
+] }
 futures.workspace = true
 geo = { workspace = true, optional = true }
 geo-types.workspace = true
+harfrust = { workspace = true, optional = true }
 image = { workspace = true, features = ["jpeg", "png", "webp"] }
 log.workspace = true
 lru.workspace = true
@@ -33,6 +37,7 @@ reqwest-middleware.workspace = true
 rstar = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
+skrifa = { workspace = true, optional = true }
 thiserror.workspace = true
 
 [dev-dependencies]
@@ -70,12 +75,15 @@ vector = [
   "dep:bytemuck",
   "dep:color",
   "dep:geo",
+  "dep:harfrust",
   "dep:lyon_path",
   "dep:lyon_tessellation",
   "dep:rstar",
   "dep:egui-wgpu",
+  "dep:epaint_default_fonts",
   "dep:serde",
   "dep:serde_json",
+  "dep:skrifa",
   "egui/bytemuck"
 ]
 # Decoding Mapbox Vector Tiles, and drawing them.

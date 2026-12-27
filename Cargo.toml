@@ -39,11 +39,13 @@ emath = "0.38.0"
 egui_extras = { version = "0.38.0", features = ["svg"] }
 egui-winit = "0.38.0"
 env_logger = "0.11.11"
+epaint_default_fonts = "0.38.0"
 futures = "0.3.33"
 geo = { version = "0.33.1", default-features = false }
 geo-types = "0.7.20"
 geojson = "1.0"
 getrandom = { version = "0.4.3", features = ["wasm_js"] }
+harfrust = "0.15.0"
 http-body-util = "0.1.4"
 # Pre-release, but it is the first version supporting `reqwest` 0.13:
 http-cache-reqwest = { version = "1.0.0-alpha.9", default-features = false, features = [
@@ -78,6 +80,7 @@ rustls = { version = "0.23", default-features = false }
 rstar = "0.13.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+skrifa = "0.49.0"
 thiserror = "2.0"
 tokio = "1.53"
 tokio-test = "0.4.5"

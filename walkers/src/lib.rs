@@ -14,6 +14,8 @@ mod plugin;
 mod style;
 #[cfg(feature = "vector")]
 mod symbol;
+#[cfg(feature = "vector")]
+mod text;
 
 #[cfg(not(feature = "vector"))]
 mod style {
@@ -72,7 +74,7 @@ pub use plugin::Plugin;
 pub use position::{Pixels, Position, lat_lon, lon_lat};
 pub use projection::{MercatorProjection, Projection, Projector};
 #[cfg(feature = "vector")]
-pub use render::drawable::{Drawable, Line, Mesh, Vertex};
+pub use render::drawable::{Drawable, GlyphRun, Line, Mesh, Vertex};
 #[cfg(feature = "vector")]
 pub use render::{
     fill::render as render_fill, fill::tessellate_polygon, line::render as render_line,
@@ -91,6 +93,8 @@ pub use styled_sources::FoundFeature;
 pub use styled_sources::StyledSources;
 #[cfg(feature = "vector")]
 pub use symbol::{Anchor, Placed, Placement, Symbol, Text, place_symbols};
+#[cfg(feature = "vector")]
+pub use text::{Font, Fonts, Glyph, InvalidFont};
 pub use tiles::http::{HttpSource, HttpTiles};
 #[cfg(feature = "pmtiles")]
 pub use tiles::pmtiles::{PmTiles, PmTilesSource};
