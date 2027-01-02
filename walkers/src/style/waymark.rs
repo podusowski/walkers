@@ -437,8 +437,9 @@ const RAIL_FACTOR: f64 = 0.5;
 const TRAM_FACTOR: f64 = 0.3;
 
 const HALO_WIDTH: f64 = 1.5;
-/// How far a label's halo fades out over, in pixels.
-const HALO_BLUR: f64 = 1.5;
+/// How far a label's halo fades out over, in pixels. Twice its width, so that it fades from the
+/// text outwards, like a shadow.
+const HALO_BLUR: f64 = 2.0 * HALO_WIDTH;
 
 const MINOR_CONTOUR_WIDTH: f64 = 0.6;
 const MAJOR_CONTOUR_WIDTH: f64 = 1.2;
