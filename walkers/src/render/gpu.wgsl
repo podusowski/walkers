@@ -228,6 +228,10 @@ fn alpha_from_coverage(coverage: f32) -> f32 {
     return 2.0 * coverage - coverage * coverage;
 }
 
+// How far a field reaches past the outline, in the field's pixels. `SPREAD` in
+// `text/distance_field.rs`.
+const SPREAD: f32 = 8.0;
+
 fn glyph_color(in: GlyphOut) -> vec4<f32> {
     // The nearest of the glyphs, which is the one with the highest value.
     let value = max(
@@ -239,8 +243,11 @@ fn glyph_color(in: GlyphOut) -> vec4<f32> {
     let distance = (0.5 - value) * in.params.x;
 
     // How much the distance changes from one pixel to the next, so that edges fade over one pixel
-    // at any size and angle.
-    let pixel = max(length(vec2<f32>(dpdx(distance), dpdy(distance))), 0.0001);
+    // at any size and angle. Worked out from where in the field this is, which changes evenly.
+    // The distance itself bends in the middle of thin strokes and where glyphs meet, so it would
+    // make some edges fade over a fraction of a pixel, and look jagged.
+    let field_per_pixel = 0.5 * (length(dpdx(in.field)) + length(dpdy(in.field)));
+    let pixel = max(field_per_pixel * in.params.x / (2.0 * SPREAD), 0.0001);
 
     if in.params.z > 0.5 {
         let text = clamp(0.5 + (in.params.y - distance) / pixel, 0.0, 1.0);

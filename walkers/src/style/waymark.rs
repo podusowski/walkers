@@ -131,7 +131,7 @@ fn settlement_text_size() -> Float {
 /// Colors of a [`Waymark`].
 #[derive(Clone, Debug)]
 pub struct Palette {
-    /// Land, and the halo of road labels.
+    /// Land.
     pub background: Color,
     /// Railways.
     pub rail: Color,
@@ -147,8 +147,6 @@ pub struct Palette {
     pub pier: Color,
     /// Outlines of tunnels.
     pub tunnel_casing: Color,
-    /// The halo of place, stop and peak labels, and of house numbers.
-    pub casing: Color,
     /// Hospitals, zoos, airports and pedestrian areas.
     pub landuse_dark: Color,
     /// Beaches.
@@ -165,16 +163,18 @@ pub struct Palette {
     pub highway: Color,
     /// Other roads.
     pub road: Color,
-    /// Labels of roads and places, house numbers, and country borders.
+    /// Labels on land: of roads, places and house numbers. Also the badges of motorway exits.
     pub label: Color,
-    /// Labels of cities, towns and villages.
-    pub locality_text: Color,
+    /// The halo of labels on land, and around peaks.
+    pub label_halo: Color,
     /// Water.
     pub water: Color,
     /// Labels of water.
     pub water_label: Color,
     /// The halo of water labels.
     pub water_label_halo: Color,
+    /// Country borders.
+    pub border: Color,
     /// Stations and stops, and their labels.
     pub station: Color,
     /// Peaks, and their labels.
@@ -190,7 +190,7 @@ pub struct Palette {
     /// Labels of contour lines.
     pub contour_label: Color,
     /// The halo of contour labels.
-    pub contour_halo: Color,
+    pub contour_label_halo: Color,
 }
 
 impl Palette {
@@ -205,7 +205,6 @@ impl Palette {
             urban_green: "#000c00".into(),
             pier: "#0a0a0a".into(),
             tunnel_casing: "#101010".into(),
-            casing: "#000000".into(),
             landuse_dark: "#191919".into(),
             bridge: "#1f1f1f".into(),
             structure: "#292929".into(),
@@ -215,10 +214,11 @@ impl Palette {
             highway: "#352121".into(),
             road: "#464646".into(),
             label: "#a0a0a0".into(),
-            locality_text: "#999999".into(),
+            label_halo: "#000000".into(),
             water: "#161e31".into(),
             water_label: "#134164".into(),
             water_label_halo: "#0d1526".into(),
+            border: "#a0a0a0".into(),
             station: "#98b07a".into(),
             peak: "#b59a6a".into(),
             hillshade_shadow: "#000000".into(),
@@ -226,7 +226,7 @@ impl Palette {
             hillshade_accent: "#000000".into(),
             contour: "#334433".into(),
             contour_label: "rgba(51, 68, 51, 0.8)".into(),
-            contour_halo: "rgba(0, 0, 0, 0.6)".into(),
+            contour_label_halo: "rgba(0, 0, 0, 0.6)".into(),
         }
     }
 
@@ -241,7 +241,6 @@ impl Palette {
             urban_green: "#e2f0df".into(),
             pier: "#8c8c8c".into(),
             tunnel_casing: "#595959".into(),
-            casing: "#e9e9e9".into(),
             landuse_dark: "#e0e0e0".into(),
             bridge: "#bfbfbf".into(),
             structure: "#5b5b5b".into(),
@@ -250,11 +249,12 @@ impl Palette {
             muted: "#b3b3b3".into(),
             highway: "#bb5f5f".into(),
             road: "#4a4a4a".into(),
-            label: "#000000".into(),
-            locality_text: "#1a1a1a".into(),
+            label: "#242424".into(),
+            label_halo: "#ffffff".into(),
             water: "#88b2e2".into(),
             water_label: "#2f6690".into(),
             water_label_halo: "#ffffff".into(),
+            border: "#242424".into(),
             station: "#3f5934".into(),
             peak: "#6b5330".into(),
             hillshade_shadow: "#000000".into(),
@@ -262,7 +262,7 @@ impl Palette {
             hillshade_accent: "#000000".into(),
             contour: "#334433".into(),
             contour_label: "rgba(51, 68, 51, 0.8)".into(),
-            contour_halo: "rgba(255, 255, 255, 0.6)".into(),
+            contour_label_halo: "rgba(255, 255, 255, 0.6)".into(),
         }
     }
 
@@ -290,7 +290,6 @@ impl Palette {
             urban_green: shape(self.urban_green),
             pier: shape(self.pier),
             tunnel_casing: shape(self.tunnel_casing),
-            casing: self.casing,
             landuse_dark: shape(self.landuse_dark),
             bridge: shape(self.bridge),
             structure: shape(self.structure),
@@ -300,10 +299,12 @@ impl Palette {
             highway: shape(self.highway),
             road: shape(self.road),
             label: text(self.label),
-            locality_text: text(self.locality_text),
+            label_halo: self.label_halo,
             water: shape(self.water),
             water_label: text(self.water_label),
             water_label_halo: self.water_label_halo,
+            // Thin, so faded only as much as labels.
+            border: text(self.border),
             station: text(self.station),
             peak: text(self.peak),
             hillshade_shadow: shape(self.hillshade_shadow),
@@ -311,7 +312,7 @@ impl Palette {
             hillshade_accent: shape(self.hillshade_accent),
             contour: shape(self.contour),
             contour_label: text(self.contour_label),
-            contour_halo: self.contour_halo,
+            contour_label_halo: self.contour_label_halo,
             background: self.background.clone(),
         }
     }
@@ -435,7 +436,10 @@ const MOTORWAY_FACTOR: f64 = 2.5;
 const RAIL_FACTOR: f64 = 0.5;
 const TRAM_FACTOR: f64 = 0.3;
 
-const HALO_WIDTH: f64 = 2.0;
+const HALO_WIDTH: f64 = 1.5;
+/// How far a label's halo fades out over, in pixels. Twice its width, so that it fades from the
+/// text outwards, like a shadow.
+const HALO_BLUR: f64 = 2.0 * HALO_WIDTH;
 
 const MINOR_CONTOUR_WIDTH: f64 = 0.6;
 const MAJOR_CONTOUR_WIDTH: f64 = 1.2;
@@ -555,8 +559,9 @@ fn relief(
                 Paint {
                     line_width: Some(Float(json!(MAJOR_CONTOUR_WIDTH))),
                     text_color: Some(palette.contour_label.clone()),
-                    text_halo_color: Some(palette.contour_halo.clone()),
+                    text_halo_color: Some(palette.contour_label_halo.clone()),
                     text_halo_width: Some(Float(json!(HALO_WIDTH))),
+                    text_halo_blur: Some(Float(json!(HALO_BLUR))),
                     ..Default::default()
                 },
             ),
@@ -1108,7 +1113,7 @@ fn build(
                 ["!=", "maritime", 1]
             ]))),
             paint: Paint {
-                line_color: Some(palette.label.clone()),
+                line_color: Some(palette.border.clone()),
                 // Half as wide three zoom levels out.
                 line_width: Some(linear_zoom_interpolation(&[
                     (f64::from(detail.borders) - 3.0, 1.0),
@@ -1194,8 +1199,9 @@ fn build(
             },
             paint: Some(Paint {
                 text_color: Some(palette.label.clone()),
-                text_halo_color: Some(palette.casing.clone()),
+                text_halo_color: Some(palette.label_halo.clone()),
                 text_halo_width: Some(Float(json!(HALO_WIDTH))),
+                text_halo_blur: Some(Float(json!(HALO_BLUR))),
                 ..Default::default()
             }),
         },
@@ -1214,6 +1220,7 @@ fn build(
                 text_color: Some(palette.water_label.clone()),
                 text_halo_color: Some(palette.water_label_halo.clone()),
                 text_halo_width: Some(Float(json!(HALO_WIDTH))),
+                text_halo_blur: Some(Float(json!(HALO_BLUR))),
                 ..Default::default()
             }),
         },
@@ -1232,8 +1239,9 @@ fn build(
             },
             paint: Some(Paint {
                 text_color: Some(palette.label.clone()),
-                text_halo_color: Some(palette.background.clone()),
+                text_halo_color: Some(palette.label_halo.clone()),
                 text_halo_width: Some(Float(json!(HALO_WIDTH))),
+                text_halo_blur: Some(Float(json!(HALO_BLUR))),
                 ..Default::default()
             }),
         },
@@ -1254,6 +1262,7 @@ fn build(
                 text_color: Some(palette.water_label.clone()),
                 text_halo_color: Some(palette.water_label_halo.clone()),
                 text_halo_width: Some(Float(json!(HALO_WIDTH))),
+                text_halo_blur: Some(Float(json!(HALO_BLUR))),
                 ..Default::default()
             }),
         },
@@ -1272,6 +1281,7 @@ fn build(
                 text_color: Some(palette.water_label.clone()),
                 text_halo_color: Some(palette.water_label_halo.clone()),
                 text_halo_width: Some(Float(json!(HALO_WIDTH))),
+                text_halo_blur: Some(Float(json!(HALO_BLUR))),
                 ..Default::default()
             }),
         },
@@ -1291,8 +1301,9 @@ fn build(
             },
             paint: Some(Paint {
                 text_color: Some(palette.label.clone()),
-                text_halo_color: Some(palette.background.clone()),
+                text_halo_color: Some(palette.label_halo.clone()),
                 text_halo_width: Some(Float(json!(HALO_WIDTH))),
+                text_halo_blur: Some(Float(json!(HALO_BLUR))),
                 ..Default::default()
             }),
         },
@@ -1313,8 +1324,9 @@ fn build(
             },
             paint: Some(Paint {
                 text_color: Some(palette.label.clone()),
-                text_halo_color: Some(palette.background.clone()),
+                text_halo_color: Some(palette.label_halo.clone()),
                 text_halo_width: Some(Float(json!(HALO_WIDTH))),
+                text_halo_blur: Some(Float(json!(HALO_BLUR))),
                 ..Default::default()
             }),
         },
@@ -1341,8 +1353,9 @@ fn build(
             },
             paint: Some(Paint {
                 text_color: Some(palette.label.clone()),
-                text_halo_color: Some(palette.casing.clone()),
+                text_halo_color: Some(palette.label_halo.clone()),
                 text_halo_width: Some(Float(json!(HALO_WIDTH))),
+                text_halo_blur: Some(Float(json!(HALO_BLUR))),
                 ..Default::default()
             }),
         },
@@ -1366,8 +1379,9 @@ fn build(
             },
             paint: Some(Paint {
                 text_color: Some(palette.station.clone()),
-                text_halo_color: Some(palette.casing.clone()),
+                text_halo_color: Some(palette.label_halo.clone()),
                 text_halo_width: Some(Float(json!(HALO_WIDTH))),
+                text_halo_blur: Some(Float(json!(HALO_BLUR))),
                 ..Default::default()
             }),
         },
@@ -1391,8 +1405,9 @@ fn build(
             },
             paint: Some(Paint {
                 text_color: Some(palette.station.clone()),
-                text_halo_color: Some(palette.casing.clone()),
+                text_halo_color: Some(palette.label_halo.clone()),
                 text_halo_width: Some(Float(json!(HALO_WIDTH))),
+                text_halo_blur: Some(Float(json!(HALO_BLUR))),
                 ..Default::default()
             }),
         },
@@ -1412,8 +1427,9 @@ fn build(
             },
             paint: Some(Paint {
                 text_color: Some(palette.station.clone()),
-                text_halo_color: Some(palette.casing.clone()),
+                text_halo_color: Some(palette.label_halo.clone()),
                 text_halo_width: Some(Float(json!(HALO_WIDTH))),
+                text_halo_blur: Some(Float(json!(HALO_BLUR))),
                 ..Default::default()
             }),
         },
@@ -1444,8 +1460,9 @@ fn build(
             },
             paint: Some(Paint {
                 text_color: Some(palette.peak.clone()),
-                text_halo_color: Some(palette.casing.clone()),
+                text_halo_color: Some(palette.label_halo.clone()),
                 text_halo_width: Some(Float(json!(HALO_WIDTH))),
+                text_halo_blur: Some(Float(json!(HALO_BLUR))),
                 ..Default::default()
             }),
         },
@@ -1463,8 +1480,9 @@ fn build(
             },
             paint: Some(Paint {
                 text_color: Some(palette.label.clone()),
-                text_halo_color: Some(palette.casing.clone()),
+                text_halo_color: Some(palette.label_halo.clone()),
                 text_halo_width: Some(Float(json!(HALO_WIDTH))),
+                text_halo_blur: Some(Float(json!(HALO_BLUR))),
                 ..Default::default()
             }),
         },
@@ -1486,9 +1504,10 @@ fn build(
                 ..Default::default()
             },
             paint: Some(Paint {
-                text_color: Some(palette.locality_text.clone()),
-                text_halo_color: Some(palette.casing.clone()),
+                text_color: Some(palette.label.clone()),
+                text_halo_color: Some(palette.label_halo.clone()),
                 text_halo_width: Some(Float(json!(HALO_WIDTH))),
+                text_halo_blur: Some(Float(json!(HALO_BLUR))),
                 ..Default::default()
             }),
         },
@@ -1505,8 +1524,9 @@ fn build(
             },
             paint: Some(Paint {
                 text_color: Some(palette.label.clone()),
-                text_halo_color: Some(palette.casing.clone()),
+                text_halo_color: Some(palette.label_halo.clone()),
                 text_halo_width: Some(Float(json!(HALO_WIDTH))),
+                text_halo_blur: Some(Float(json!(HALO_BLUR))),
                 ..Default::default()
             }),
         },
@@ -1519,7 +1539,7 @@ fn build(
                 // Twice as wide as the halo, as the triangle covers half of it.
                 IconShape::line(
                     vec![[0.0, -5.0], [6.0, 5.0], [-6.0, 5.0], [0.0, -5.0]],
-                    palette.casing.clone(),
+                    palette.label_halo.clone(),
                     2.0 * HALO_WIDTH as f32,
                 ),
                 IconShape::fill(
@@ -1723,7 +1743,7 @@ mod tests {
         ] {
             assert_ne!(soft.road.0, palette.road.0);
             assert_ne!(soft.label.0, palette.label.0);
-            assert_eq!(soft.casing.0, palette.casing.0);
+            assert_eq!(soft.label_halo.0, palette.label_halo.0);
             assert_eq!(soft.background.0, palette.background.0);
         }
     }
@@ -2349,7 +2369,7 @@ mod tests {
             ] => {
                 assert_eq!(halo.first(), halo.last(), "the halo goes all the way round");
                 let color = paint.line_color.as_ref().map(|color| &color.0);
-                assert_eq!(color, Some(&Palette::light().casing.0));
+                assert_eq!(color, Some(&Palette::light().label_halo.0));
             }
             other => panic!("expected a halo under the triangle, got {other:?}"),
         }

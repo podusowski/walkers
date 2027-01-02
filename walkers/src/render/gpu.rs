@@ -1432,6 +1432,12 @@ mod tests {
         assert_ne!(key(&first, glyph(0)), key(&first, id_2));
     }
 
+    #[test]
+    fn the_shader_reads_fields_as_far_as_they_reach() {
+        let declared = format!("const SPREAD: f32 = {SPREAD:.1};");
+        assert!(include_str!("gpu.wgsl").contains(&declared), "{declared}");
+    }
+
     /// A line which doubles back on itself has nothing to be pushed out from.
     #[test]
     fn a_segment_going_nowhere_is_skipped() {
